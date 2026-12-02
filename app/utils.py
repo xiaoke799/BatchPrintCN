@@ -162,7 +162,7 @@ def _reset_dir(dest: Path) -> None:
 
 
 def extract_archive(path: str, dest_dir: str) -> list[str]:
-    """解压压缩包并把里面的可打印文件列出来（对标 Print Conductor 的压缩包打印）。
+    """解压压缩包并把里面的可打印文件列出来。
 
     · zip 内置支持；
     · **7z / rar 需要额外的第三方组件，本程序没有内置**（实测打包产物里没有

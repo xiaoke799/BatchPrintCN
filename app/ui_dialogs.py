@@ -401,7 +401,7 @@ CANCELLED = object()
 
 # ------------------------------------------------------------------ 按类型导入
 class TypeFilterDialog(tk.Toplevel):
-    """导入文件夹时按文件类型筛选（对标 Print Conductor 的同名功能）。"""
+    """导入文件夹时按文件类型筛选。"""
 
     def __init__(self, master, kinds: list[str]):
         super().__init__(master)

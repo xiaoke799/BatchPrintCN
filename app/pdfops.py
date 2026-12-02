@@ -495,7 +495,7 @@ def apply_page_numbers(doc: pymupdf.Document, settings, skip_cover: bool = False
 
 
 def make_cover_page(doc: pymupdf.Document, settings, title: str = "") -> None:
-    """在文档最前面插入一页封面（对标 Print Conductor 的封面页）。"""
+    """在文档最前面插入一页封面。"""
     pw, ph = paper_size_pt(settings.get("纸张", "A4"), False,
                            settings.get("自定义纸宽毫米", 210.0),
                            settings.get("自定义纸高毫米", 297.0))

@@ -1838,7 +1838,7 @@ class MainWindow:
         if not files:
             messagebox.showinfo("提示", "该文件夹里没有找到可打印的文件")
             return
-        # 按类型筛选（对标 Print Conductor）
+        # 按类型筛选
         kinds = list(dict.fromkeys(file_kind(p) for p in files))
         picked = None
         if len(kinds) > 1:
@@ -2133,7 +2133,7 @@ class MainWindow:
         return out
 
     def _setup_dnd(self):
-        """支持把文件/文件夹直接拖进窗口（Print Conductor 同款交互）。"""
+        """支持把文件/文件夹直接拖进窗口。"""
         try:
             from tkinterdnd2 import DND_FILES
         except Exception:
