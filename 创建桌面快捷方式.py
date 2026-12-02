@@ -192,7 +192,8 @@ def _pause():
 def main():
     exe = find_exe()
     if not exe:
-        print(f"没有找到 {APP_NAME}.exe：请先安装「发行版\\{APP_NAME}_安装版.msi」，"
+        print(f"没有找到 {APP_NAME}.exe：请先安装发行版里的 MSI"
+              f"（文件名带版本号，如「{APP_NAME}_安装版_v1.0.1.msi」），"
               f"或先跑 build_exe.py --no-zip 生成构建原料。")
         _pause()
         return

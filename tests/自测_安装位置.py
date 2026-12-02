@@ -64,8 +64,12 @@ check("修复/卸载/升级过程中不覆盖 MSI 自己算好的目录",
       "NOT Installed" in wxs)
 
 print("=== 2. 打出来的 MSI 里真的有这些表项 ===")
-msi = BASE / "发行版" / "小可批量打印助手_安装版.msi"
-if not msi.is_file():
+# 产物名从 2026-12-02 起带版本号（小可批量打印助手_安装版_v1.0.1.msi），
+# 这里取最新的那个，不写死版本。
+_cands = sorted((BASE / "发行版").glob("小可批量打印助手_安装版*.msi"),
+                key=lambda p: p.stat().st_mtime)
+msi = _cands[-1] if _cands else None
+if msi is None or not msi.is_file():
     skip("MSI 表检查", "还没打包产物")
 else:
     try:

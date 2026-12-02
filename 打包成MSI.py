@@ -50,7 +50,6 @@ SRC_EXE = SRC_DIR / "小可批量打印助手.exe"
 RUNTIME_DATA_DIRS = ("data", "数据")
 WXS = BASE / "installer.wxs"
 LICENSE = BASE / "LICENSE"
-OUT = DIST / "小可批量打印助手_安装版.msi"
 # 和 wix 6.0.2 对齐；不写死的话会拉到面向 WiX 7 的版本，加载不进 6.x
 WIX_UI_EXT_VERSION = "6.0.2"
 # 原料新鲜度：源码比源目录里的 exe 新就拒绝打包，除非显式加 --force
@@ -82,6 +81,11 @@ def read_version() -> str:
     text = (BASE / "app" / "config.py").read_text(encoding="utf-8")
     m = re.search(r'^APP_VERSION\s*=\s*"([^"]+)"', text, re.M)
     return m.group(1) if m else "1.0.0"
+
+
+# 产物名带版本号（2026-12-02）：用户机器上同时放着几个版本时不会互相覆盖，
+# 发给别人也能一眼看出是哪个版本。必须在 read_version 之后定义。
+OUT = DIST / f"小可批量打印助手_安装版_v{read_version()}.msi"
 
 
 def to_msi_version(ver: str) -> str:

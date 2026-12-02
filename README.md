@@ -25,7 +25,7 @@ Windows 批量打印工具：把几十上百个 PDF、Word、Excel、图片等�
 
 ### 安装版（推荐，也是唯一对外产物）
 
-1. 下载 `小可批量打印助手_安装版.msi`
+1. 下载 `小可批量打印助手_安装版_v1.0.1.msi`
 2. 双击 → 下一步 → 完成
 3. 把文件（或整个文件夹）拖进窗口 → 右上角选一个场景 → 点「开始任务」
 
@@ -41,8 +41,8 @@ Windows 批量打印工具：把几十上百个 PDF、Word、Excel、图片等�
 静默安装（IT / 批处理，同样不需要管理员）：
 
 ```bat
-msiexec /i "小可批量打印助手_安装版.msi" /qn
-msiexec /i "小可批量打印助手_安装版.msi" /qn INSTALLFOLDER="D:\Tools\XiaoKeBatchPrint"
+msiexec /i "小可批量打印助手_安装版_v1.0.1.msi" /qn
+msiexec /i "小可批量打印助手_安装版_v1.0.1.msi" /qn INSTALLFOLDER="D:\Tools\XiaoKeBatchPrint"
 ```
 
 ### 源码运行
@@ -66,7 +66,7 @@ msiexec /i "小可批量打印助手_安装版.msi" /qn INSTALLFOLDER="D:\Tools\
 <details>
 <summary><b>打包与发行（开发者）</b></summary>
 
-**产物只有一个：`小可批量打印助手_安装版.msi`。** 文件夹版是 MSI 的构建原料，
+**产物只有一个：`小可批量打印助手_安装版_v1.0.1.msi`。** 文件夹版是 MSI 的构建原料，
 不是交付物；`发行版\小可批量打印助手_文件夹版.zip` 已不再维护。
 
 - 原料：`build_exe.py --no-zip` → `发行版\小可批量打印助手\`（PyInstaller onedir）。
@@ -317,7 +317,7 @@ PDF、图片、矢量图、网页、电子文档、文本、CSV/TSV、DXF、HPGL
 ```
 BatchPrintCN/
 ├─ 发行版/
-│   ├─ 小可批量打印助手_安装版.msi      **唯一对外产物**
+│   ├─ 小可批量打印助手_安装版_v1.0.1.msi      **唯一对外产物**
 │   ├─ LICENSE                          Apache-2.0 正文（自有代码）
 │   └─ 小可批量打印助手/                MSI 的构建原料（onedir，不对外发）
 │       ├─ 第三方组件与许可证.txt        组件清单与合规说明（自动生成）
