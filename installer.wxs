@@ -1,0 +1,232 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  小可批量打印助手 —— MSI 安装包（WiX 6）
+
+  为什么要用 MSI 而不是 Inno Setup 的 setup.exe（注：2026-10-10 起 Inno 方案已撤，
+    下面这段留作背景；installer.iss 与 打包成安装版.py 都已删除）：
+    · setup.exe 是「自解压程序」，运行时要先把自己解到 %TEMP%\is-XXXX.tmp\ 再执行。
+      未签名的自解压程序往临时目录落地文件，正是安全软件（本机是火绒）爱拦的行为，
+      实测报「安装程序无法创建目录 … 错误 5: 拒绝访问」。
+    · .msi 不是可执行程序，它是一份「数据」，由微软签名的 msiexec.exe 来执行安装。
+      拦「未签名程序写临时目录」的规则对它不生效。
+
+  安装位置：%LOCALAPPDATA%\Programs\XiaoKeBatchPrint（按用户装，不需要管理员）
+    目录名用英文：程序会把安装目录下的路径交给 SumatraPDF、LibreOffice、ODA File
+    Converter 这些外部组件去调用，非 ASCII 路径在部分组件的代码页下会变乱码，
+    甚至直接打不开文件。界面、快捷方式、开始菜单项仍然是中文。
+    数据（设置/日志/输出）放在 <安装目录>\data\ 下跟着程序走。
+
+  ===== 卸载残留策略（2026-10-11 审计 3-C 明确写下来）=====
+    卸载时**故意保留** <安装目录>\data\：里面有用户的设置、历史记录、日志，
+    以及「输出到源目录旁边」之外那些**用户自己指定的输出 PDF**（有人就把输出目录
+    设在 data\输出 下）。历史上另一套 Inno 安装包会问一句「要不要一并删除数据」，
+    结果有人手快点了"删"，输出好的文件一起没了 —— 那套方案已撤，现在一律保留。
+    代价是卸载后安装目录可能还在（只剩 data\），这是**有意为之**，不是卸载失败：
+      · 想彻底清干净：卸载完成后手动删除 %LOCALAPPDATA%\Programs\XiaoKeBatchPrint；
+      · MSI 卸载项本身会正常从「应用和功能」里消失，不留第二条记录。
+
+  ===== 为什么是 perUser（按用户装）而不是 perMachine（按机器装）=====
+    · 本程序是个人办公工具，装到 %LOCALAPPDATA% 不需要管理员、不弹 UAC ——
+      公司电脑上普通账户也能自己装，这是最常见的实际场景；
+    · 打印机与默认打印机设置本来就是**每用户**的（HKCU），按机器装不会带来任何好处；
+    · 代价：一台机器上多个用户各自装一份，各占约 166 MB。若将来要做 perMachine，
+      必须同时改 INSTALLFOLDER（Program Files）、Scope、以及 data\ 的写权限
+      （Program Files 下普通用户默认不可写，现在这套"数据跟着程序走"就会失败），
+      不能只改 Scope 一个属性。
+
+  编译：wix build installer.wxs installer_files.wxs -arch x64 -d Version=1.0.0 ^
+             -ext WixToolset.UI.wixext/6.0.2 -culture zh-CN ^
+             （不需要 Util 扩展：本机取不到，用了会编不过）
+             -o 发行版\小可批量打印助手_安装版.msi
+  （installer_files.wxs 是 打包成MSI.py 扫源目录生成的，缺了它这里必然编不过；
+    版本号必须用 -d 传进来，原因见下面 Package 上方的说明）
+  （注意 XML 注释里不能出现连续两个减号，所以这里的分隔线用等号）
+  更省事的办法是直接跑 打包成MSI.py：版本号、许可证 RTF、文件清单都替你备好。
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs"
+     xmlns:ui="http://wixtoolset.org/schemas/v4/wxs/ui">
+
+  <!-- ===== 版本号为什么是个预处理器变量 =====
+       Windows Installer 的 MajorUpgrade / 降级检测全靠 Package/@Version 与
+       Upgrade 表的 VersionMin / VersionMax 比对，而这张表在编译期就写死了。
+       以前这里硬编码 "1.0.0"，打包脚本虽然从 app\config.py 读到了真版本号，
+       却只 print 出来、没往编译命令里传 —— 结果**不管源码是第几个版本，
+       打出来的 MSI 都自称 1.0.0**：
+         · 装 1.0.1 时，Upgrade 表的区间只覆盖 "低于 / 高于 1.0.0"，
+           恰好等于 1.0.0 的那种情况（同版本重装）既不升级也不降级，
+           RemoveExistingProducts 不执行，而 ProductCode 每次编译都会变
+           → 「应用和功能」里出现两条同名记录、两份 166 MB。
+       现在改成由 打包成MSI.py 用 `wix build -d Version=<app\config.py 里的版本>` 注入。
+       下面这段 ifndef 是**给单独阅读/手工编译留的默认值**（`-d` 传了就以后者为准），
+       所以本文件仍然可以独立看懂，也能用上面那条命令行直接编出来。 -->
+  <?ifndef Version?>
+  <?define Version = "1.0.1" ?>
+  <?endif?>
+
+  <!-- UpgradeCode 是这个产品线的永久身份，MajorUpgrade 靠它认出旧版本，定了就别改。
+       历史上 Inno 那份（installer.iss 的 AppId）尾号是 5E83、这里是 5E84，是**故意**不同的
+    （保留这段是为了解释为什么 UpgradeCode 不该改成 5E83）：
+       两套安装技术各自维护自己的身份、互不影响；两个都装就是两份程序、两条卸载项
+       （README 里写明了 MSI 是首选）。 -->
+  <Package
+      Name="小可批量打印助手"
+      Manufacturer="xiaoke799"
+      Version="$(Version)"
+      UpgradeCode="8F3C1A42-5B7E-4C9D-9E21-7A6B0D4F5E84"
+      Scope="perUser"
+      Compressed="yes">
+
+    <!-- 安装向导里的「许可证」页内容（打包时由脚本从 LICENSE 生成成 RTF）。
+         WiX 6 要求 WixVariable 挂在 Package 里面，放 Wix 下面会报 WIX0005。 -->
+    <WixVariable Id="WixUILicenseRtf" Value="installer\许可证.rtf" />
+
+    <SummaryInformation
+        Description="小可批量打印助手 — 轻松批量打印 PDF、Word、Excel、图片等文件"
+        Manufacturer="xiaoke799" />
+
+    <!--
+      安装向导。WixUI_InstallDir = 欢迎 → 许可 → **选择安装文件夹** → 确认 → 进度 → 完成。
+      WiX 默认打出来的 MSI 是**没有界面**的（双击就闷头装完），必须显式挂 UI 才有向导。
+      InstallDirectory 指定「选择文件夹」那一页改的是哪个目录。
+    -->
+    <ui:WixUI Id="WixUI_InstallDir" InstallDirectory="INSTALLFOLDER" />
+
+    <!-- 升级/覆盖安装：同名产品的新版本会替换旧版本。
+         AllowSameVersionUpgrades="yes"：**连"同一个版本号"也当作可升级**。
+         默认只认"比我旧"的版本，于是 1.0.0 重装 1.0.0 时既不算升级也不算降级，
+         RemoveExistingProducts 不执行（ProductCode 每次编译都不同）
+         → 留下两条同名条目。本项目「改了源码就重打、版本号不一定跟着动」，
+         正好踩在这个默认值的坑上，所以显式打开。
+         代价：拿旧包去装回新版本时不再拦你，属于可接受（安装包本来就该只用最新的）。 -->
+    <!-- 2026-10-11 审计（MSI C1）：升级默认是 afterInstallValidate —— 那时旧版本文件
+         还在被占用，安装程序会直接报「需要重启才能完成」甚至失败。改成
+         afterInstallExecute：等新文件都落盘、旧文件不再被锁时再删旧版本，
+         再用 RemoveExistingProducts 之前先把我们的程序关掉。
+         Schedule 取值说明：afterInstallExecute = 装完之后移除旧版本（最稳）。 -->
+    <MajorUpgrade AllowSameVersionUpgrades="yes"
+                  Schedule="afterInstallExecute"
+                  DowngradeErrorMessage="已经装了更新的版本，请先从「应用和功能」里卸载它。" />
+
+    <MediaTemplate EmbedCab="yes" CompressionLevel="high" />
+
+    <!-- 升级/卸载时程序还开着怎么办？
+         原本想用 WiX 的 util:CloseApplication（先礼后兵地关掉进程），但 2026-10-11
+         实测本机**取不到 WixToolset.Util.wixext**（无网络，wix extension add 失败），
+         加了它 MSI 就直接编不过 —— 宁可少一个增强，也不能让安装包编不出来。
+         现依赖 Windows Installer **自带的 Restart Manager**（默认开启）：它在升级/卸载
+         时会检测占用文件的进程，提示用户关闭，并在用户同意后自动关掉。
+         注意：**不要**设置 MSIRESTARTMANAGERCONTROL=Disable，那会把这条也关掉。 -->
+    <Property Id="MSIINSTALLPERUSER" Value="1" />
+    <!-- ===== 记住安装目录（2026-11-17）=====
+         Windows Installer 不会自动记录 INSTALLFOLDER：没写 ARPINSTALLLOCATION 时，
+         「应用和功能」里的 InstallLocation 是空的（本机 1.0.0 卸载项实测），事后连查都没处查；
+         WixUI_InstallDir 只让用户在向导里选，选完也不持久化。于是用户把目录改到 D 盘后，
+         下次升级又装回默认目录，旧目录里的 data\（设置/历史/输出，不是 MSI 组件、不会被删）
+         就留在原地，看起来像「设置丢了」。
+         MajorUpgrade 只靠 UpgradeCode 认出并卸载旧产品，**不会把新目录对齐到旧目录**。
+         这里补两步：
+           1) 安装时把最终目录写进 HKCU\Software\小可批量打印助手\InstallDir；
+           2) 下次安装的 AppSearch 阶段用 RegistrySearch 读回来，设给 INSTALLFOLDER。
+         条件：命令行显式给了 INSTALLFOLDER 就以它为准；Installed（修复/卸载/正在升级）
+         时不许覆盖 MSI 自己算好的目录。
+         注意：旧包没写过 InstallDir，所以**第一次**用新 MSI 升级仍读不到旧目录，
+         从装上新版之后的第二次安装起生效；历史安装位置由 创建桌面快捷方式.py
+         从开始菜单快捷方式里读。 -->
+    <!-- ARPINSTALLLOCATION 不能直接写 Value="[INSTALLFOLDER]"：WiX 会报 WIX1077
+         「非法属性引用」，而且写进卸载记录的是一串没用的方括号字面量。
+         type 51 自定义动作在 CostFinalize 之后格式化赋值（早于 RegisterProduct），
+         才能拿到用户在向导里改过的最终目录。 -->
+    <CustomAction Id="SetArpInstallLocation" Property="ARPINSTALLLOCATION"
+                  Value="[INSTALLFOLDER]" />
+    <InstallExecuteSequence>
+      <Custom Action="SetArpInstallLocation" After="CostFinalize" />
+    </InstallExecuteSequence>
+
+    <Property Id="PREVIOUSINSTALLFOLDER">
+      <RegistrySearch Id="SearchPreviousInstallFolder" Root="HKCU"
+                      Key="Software\小可批量打印助手"
+                      Name="InstallDir" Type="raw" />
+    </Property>
+
+    <SetProperty Id="INSTALLFOLDER" Value="[PREVIOUSINSTALLFOLDER]"
+                 After="AppSearch" Sequence="both"
+                 Condition="NOT INSTALLFOLDER AND PREVIOUSINSTALLFOLDER AND NOT Installed" />
+
+    <!-- 注意：**不要**在这里自己写 ARPNOMODIFY —— WixUI_InstallDir 里已经定义过，
+         再写一遍会直接编译失败（WIX0091 Duplicate Property，2026-10-11 实测踩到）。 -->
+
+    <!-- ===== 装到 %LOCALAPPDATA%\Programs\XiaoKeBatchPrint ===== -->
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="ProgramsFolder" Name="Programs">
+        <Directory Id="INSTALLFOLDER" Name="XiaoKeBatchPrint" />
+      </Directory>
+    </StandardDirectory>
+
+    <!-- 开始菜单 -->
+    <StandardDirectory Id="ProgramMenuFolder">
+      <Directory Id="AppMenuFolder" Name="小可批量打印助手" />
+    </StandardDirectory>
+
+    <!-- 桌面 -->
+    <StandardDirectory Id="DesktopFolder" />
+
+    <Feature Id="MainFeature" Title="小可批量打印助手" Level="1">
+      <ComponentGroupRef Id="AppFiles" />
+      <ComponentRef Id="StartMenuShortcut" />
+      <ComponentRef Id="DesktopShortcut" />
+      <ComponentRef Id="InstallDirRegistry" />
+    </Feature>
+
+  </Package>
+
+  <!-- ===== 程序本体 =====
+       文件清单**不在这里**，而是由 打包成MSI.py 每次打包时扫描源目录生成到
+       installer_files.wxs。原因：WiX 的 <Files Include> 会给每个文件生成一个
+       Component，1400 多个文件就是 1400 多个组件，Windows Installer 得逐个写
+       注册表登记安装状态 —— 双击后半天不出向导、装一次一两分钟，慢就慢在这儿。
+       生成的那份把文件按 FILES_PER_COMPONENT 合并进几十个组件
+       （2026-10-09 实测：1422 个文件收进 113 个组件，再加下面 2 个快捷方式
+        组件，MSI 里一共 115 个 Component）。
+       组件 Id 与 GUID 由**文件相对路径**派生，和扫描顺序无关，源目录增删文件
+       不会让别的组件换身份（详见 打包成MSI.py 的 unique_ids / guid_for）。
+       随包的 LICENSE（Apache-2.0 正文）也在源目录里，会被同一次扫描一起收进去。
+       （源目录由构建脚本先清掉开发机的运行数据 data\，只收程序文件。） -->
+
+  <!-- ===== 快捷方式 ===== -->
+  <!-- 按用户安装的组件不能拿 HKLM 当 keypath，这里用 HKCU 的注册表值 -->
+  <Fragment>
+    <Component Id="StartMenuShortcut" Directory="AppMenuFolder"
+               Guid="A1B2C3D4-1111-4A2B-9C3D-000000000001">
+      <Shortcut Id="StartMenuSC"
+                Name="小可批量打印助手"
+                Description="轻松批量打印 PDF、Word、Excel、图片等文件"
+                Target="[INSTALLFOLDER]小可批量打印助手.exe"
+                WorkingDirectory="INSTALLFOLDER" />
+      <RemoveFolder Id="RemoveAppMenuFolder" On="uninstall" />
+      <RegistryValue Root="HKCU" Key="Software\小可批量打印助手"
+                     Name="StartMenuShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <Component Id="DesktopShortcut" Directory="DesktopFolder"
+               Guid="A1B2C3D4-2222-4A2B-9C3D-000000000002">
+      <Shortcut Id="DesktopSC"
+                Name="小可批量打印助手"
+                Description="轻松批量打印 PDF、Word、Excel、图片等文件"
+                Target="[INSTALLFOLDER]小可批量打印助手.exe"
+                WorkingDirectory="INSTALLFOLDER" />
+      <RegistryValue Root="HKCU" Key="Software\小可批量打印助手"
+                     Name="DesktopShortcut" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- 把最终安装目录写进注册表，供下次安装的 RegistrySearch 回读。
+         按用户安装，keypath 必须落在 HKCU；值用 [INSTALLFOLDER] 格式化，
+         用户在向导里改过目录也不会记错。 -->
+    <Component Id="InstallDirRegistry" Directory="INSTALLFOLDER"
+               Guid="A1B2C3D4-3333-4A2B-9C3D-000000000003">
+      <RegistryValue Root="HKCU" Key="Software\小可批量打印助手"
+                     Name="InstallDir" Type="string"
+                     Value="[INSTALLFOLDER]" KeyPath="yes" />
+    </Component>
+  </Fragment>
+
+</Wix>

@@ -1,1 +1,21 @@
-# placeholder
+__pycache__/
+*.py[cod]
+*.pyd
+.venv/
+构建/
+发行版/
+data/
+数据/
+.devdeps/rtemp/
+.devdeps/测试数据/
+.devdeps/测试输出/
+tests/样本/
+*.part
+*.spec
+installer/
+installer_files.wxs
+# 内部工作日志 / 审查报告 / 恢复脚本：不进仓库，更不随开源版发出去
+.workbuddy/
+# 测试依赖（体积大，按 安装依赖.bat 自己装）
+.devdeps/lib/
+*.bundle
