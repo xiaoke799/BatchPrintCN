@@ -14,6 +14,7 @@ from tkinter import messagebox, ttk
 import pymupdf
 
 from . import printer
+from .i18n import tr
 from .config import (APP_AUTHOR, APP_COPYRIGHT, APP_EMAIL, APP_GITHUB, APP_LICENSE,
                      APP_LICENSE_AGGREGATE, APP_NAME, APP_QQ_GROUP, APP_SLOGAN,
                      COLOR_OPTIONS, DUPLEX_OPTIONS, IMAGES_DIR, NUP_OPTIONS,
@@ -113,17 +114,17 @@ class PreviewWindow(tk.Toplevel):
 
         top = ttk.Frame(self)
         top.pack(fill="x", padx=8, pady=6)
-        ttk.Button(top, text="上一页", command=self.prev_page).pack(side="left")
-        ttk.Button(top, text="下一页", command=self.next_page).pack(side="left", padx=4)
+        ttk.Button(top, text=tr("上一页"), command=self.prev_page).pack(side="left")
+        ttk.Button(top, text=tr("下一页"), command=self.next_page).pack(side="left", padx=4)
         self.page_var = tk.StringVar(value="")
         ttk.Label(top, textvariable=self.page_var).pack(side="left", padx=10)
-        ttk.Label(top, text="缩放：").pack(side="left")
-        self.zoom_var = tk.StringVar(value="适应宽度")
+        ttk.Label(top, text=tr("缩放：")).pack(side="left")
+        self.zoom_var = tk.StringVar(value=tr("适应宽度"))
         zbox = ttk.Combobox(top, textvariable=self.zoom_var, width=12, state="readonly",
-                            values=["适应宽度", "整页", "50%", "75%", "100%", "150%", "200%"])
+                            values=[tr("适应宽度"), tr("整页"), "50%", "75%", "100%", "150%", "200%"])
         zbox.pack(side="left")
         zbox.bind("<<ComboboxSelected>>", lambda e: self.render())
-        ttk.Button(top, text="关闭", command=self.destroy).pack(side="right")
+        ttk.Button(top, text=tr("关闭"), command=self.destroy).pack(side="right")
 
         body = ttk.Frame(self)
         body.pack(fill="both", expand=True)
@@ -165,10 +166,10 @@ class PreviewWindow(tk.Toplevel):
         self.page_no = min(self.page_no, self.doc.page_count - 1)
         page = self.doc[self.page_no]
         mode = self.zoom_var.get()
-        if mode == "适应宽度":
+        if mode in (tr("适应宽度"), "适应宽度"):
             target_w = max(300, self.canvas.winfo_width() - 30)
             self.zoom = target_w / max(page.rect.width, 1)
-        elif mode == "整页":
+        elif mode in (tr("整页"), "整页"):
             w = max(300, self.canvas.winfo_width() - 30)
             h = max(300, self.canvas.winfo_height() - 30)
             self.zoom = min(w / max(page.rect.width, 1), h / max(page.rect.height, 1))
@@ -243,15 +244,15 @@ class FileSettingsDialog(tk.Toplevel):
 
         top = ttk.Frame(self)
         top.pack(fill="x", padx=10, pady=8)
-        ttk.Checkbutton(top, text="跟随全局设置（不单独设置）", variable=self.follow,
+        ttk.Checkbutton(top, text=tr("跟随全局设置（不单独设置）"), variable=self.follow,
                         style=CHECK_STYLE, command=self._toggle).pack(anchor="w")
         ttk.Label(top, text=f"文件：{item.name}", foreground=theme.get("accent_text", "#4aa3ff")).pack(anchor="w")
 
         # 按钮行要先占位（side="bottom"），否则参数一多就把"确定 / 取消"挤出窗口
         bottom = ttk.Frame(self)
         bottom.pack(side="bottom", fill="x", padx=10, pady=8)
-        ttk.Button(bottom, text="确定", command=self._ok).pack(side="right", padx=4)
-        ttk.Button(bottom, text="取消", command=self.destroy).pack(side="right")
+        ttk.Button(bottom, text=tr("确定"), command=self._ok).pack(side="right", padx=4)
+        ttk.Button(bottom, text=tr("取消"), command=self.destroy).pack(side="right")
 
         # 参数区可滚动：窗口再矮也能翻到底，不会有一截参数永远够不着
         holder = ttk.Frame(self)
@@ -313,20 +314,26 @@ class FileSettingsDialog(tk.Toplevel):
 
     def _build_body(self):
         s = self.settings
+        self._combo_rev: dict[str, dict[str, str]] = {}
         row = 0
 
         def add_combo(label, key, values):
             nonlocal row
-            ttk.Label(self.body, text=label).grid(row=row, column=0, sticky="w", padx=6, pady=4)
-            v = tk.StringVar(value=str(s.get(key, "")))
-            cb = ttk.Combobox(self.body, textvariable=v, values=values, state="readonly", width=22)
+            ttk.Label(self.body, text=tr(label)).grid(row=row, column=0, sticky="w", padx=6, pady=4)
+            values = [str(x) for x in values]
+            shown = [tr(x) for x in values]
+            rev = {tr(x): x for x in values}
+            cur = str(s.get(key, ""))
+            v = tk.StringVar(value=rev.get(cur, tr(cur)))
+            cb = ttk.Combobox(self.body, textvariable=v, values=shown, state="readonly", width=22)
             cb.grid(row=row, column=1, sticky="w", padx=6, pady=4)
+            self._combo_rev[key] = rev
             self.vars[key] = v
             row += 1
 
         def add_int(label, key, minv=0, maxv=9999, width=10):
             nonlocal row
-            ttk.Label(self.body, text=label).grid(row=row, column=0, sticky="w", padx=6, pady=4)
+            ttk.Label(self.body, text=tr(label)).grid(row=row, column=0, sticky="w", padx=6, pady=4)
             v = tk.StringVar(value=str(s.get(key, "")))
             sp = ttk.Spinbox(self.body, from_=minv, to=maxv, textvariable=v, width=width)
             sp.grid(row=row, column=1, sticky="w", padx=6, pady=4)
@@ -335,7 +342,7 @@ class FileSettingsDialog(tk.Toplevel):
 
         def add_text(label, key, width=26):
             nonlocal row
-            ttk.Label(self.body, text=label).grid(row=row, column=0, sticky="w", padx=6, pady=4)
+            ttk.Label(self.body, text=tr(label)).grid(row=row, column=0, sticky="w", padx=6, pady=4)
             v = tk.StringVar(value=str(s.get(key, "")))
             e = ttk.Entry(self.body, textvariable=v, width=width)
             e.grid(row=row, column=1, sticky="w", padx=6, pady=4)
@@ -345,7 +352,7 @@ class FileSettingsDialog(tk.Toplevel):
         def add_check(label, key):
             nonlocal row
             v = tk.BooleanVar(value=bool(s.get(key, False)))
-            ttk.Checkbutton(self.body, text=label, variable=v, style=CHECK_STYLE).grid(
+            ttk.Checkbutton(self.body, text=tr(label), variable=v, style=CHECK_STYLE).grid(
                 row=row, column=1, sticky="w", padx=6, pady=4)
             self.vars[key] = v
             row += 1
@@ -371,6 +378,9 @@ class FileSettingsDialog(tk.Toplevel):
         else:
             for key, var in self.vars.items():
                 val = var.get()
+                rev = getattr(self, "_combo_rev", {}).get(key)
+                if rev is not None:
+                    val = rev.get(val, val)
                 cur = self.settings.get(key)
                 if isinstance(cur, bool):
                     self.settings.set(key, bool(val))
@@ -406,14 +416,14 @@ class TypeFilterDialog(tk.Toplevel):
     def __init__(self, master, kinds: list[str]):
         super().__init__(master)
         paint_dialog(self)          # 顶层底色跟上主题
-        self.title("按类型导入")
+        self.title(tr("按类型导入"))
         # 高度跟着类型个数走：类型变多了（网页、电子文档…），写死高度会把确定按钮挤出去
         self.geometry(f"300x{min(560, 150 + 26 * len(kinds))}")
         self.transient(master)
         self.grab_set()
         place_on_master_monitor(self, master, 300, min(560, 150 + 26 * len(kinds)))
         self.vars: dict[str, tk.BooleanVar] = {}
-        ttk.Label(self, text="只导入勾选的类型：").pack(anchor="w", padx=12, pady=(12, 6))
+        ttk.Label(self, text=tr("只导入勾选的类型：")).pack(anchor="w", padx=12, pady=(12, 6))
         for k in kinds:
             v = tk.BooleanVar(value=True)
             ttk.Checkbutton(self, text=k, variable=v, style=CHECK_STYLE).pack(
@@ -421,9 +431,9 @@ class TypeFilterDialog(tk.Toplevel):
             self.vars[k] = v
         bar = ttk.Frame(self)
         bar.pack(fill="x", pady=10)
-        ttk.Button(bar, text="全选", command=lambda: [v.set(True) for v in self.vars.values()]).pack(side="left", padx=12)
-        ttk.Button(bar, text="全不选", command=lambda: [v.set(False) for v in self.vars.values()]).pack(side="left")
-        ttk.Button(bar, text="确定", command=self._ok).pack(side="right", padx=12)
+        ttk.Button(bar, text=tr("全选"), command=lambda: [v.set(True) for v in self.vars.values()]).pack(side="left", padx=12)
+        ttk.Button(bar, text=tr("全不选"), command=lambda: [v.set(False) for v in self.vars.values()]).pack(side="left")
+        ttk.Button(bar, text=tr("确定"), command=self._ok).pack(side="right", padx=12)
         self.result: set = set(kinds)
         self.protocol("WM_DELETE_WINDOW", self._ok)
 
@@ -449,7 +459,7 @@ class NoticesDialog(tk.Toplevel):
     def __init__(self, master):
         super().__init__(master)
         paint_dialog(self)          # 顶层底色跟上主题
-        self.title("开源协议与第三方许可")
+        self.title(tr("开源协议与第三方许可"))
         self.transient(master)
         self._base = None
         self._items: list[tuple[str, str]] = []      # (显示名, 相对路径)
@@ -458,7 +468,7 @@ class NoticesDialog(tk.Toplevel):
         body.pack(fill="both", expand=True, padx=10, pady=(10, 0))
         left = ttk.Frame(body)
         left.pack(side="left", fill="y")
-        ttk.Label(left, text="点一下即可查看全文：").pack(anchor="w", pady=(0, 4))
+        ttk.Label(left, text=tr("点一下即可查看全文：")).pack(anchor="w", pady=(0, 4))
         # 注意：ttk.Treeview 没有 width 选项（那是 Listbox 的），列宽靠 column/字体撑
         self.tree = ttk.Treeview(left, show="tree", height=22)
         self.tree.pack(side="left", fill="y")
@@ -477,9 +487,9 @@ class NoticesDialog(tk.Toplevel):
 
         bar = ttk.Frame(self)
         bar.pack(fill="x", padx=10, pady=8)
-        ttk.Button(bar, text="打开许可证文件夹", command=self._open_dir).pack(side="left")
-        ttk.Button(bar, text="复制全文", command=self._copy).pack(side="left", padx=8)
-        ttk.Button(bar, text="关闭", command=self.destroy).pack(side="right")
+        ttk.Button(bar, text=tr("打开许可证文件夹"), command=self._open_dir).pack(side="left")
+        ttk.Button(bar, text=tr("复制全文"), command=self._copy).pack(side="left", padx=8)
+        ttk.Button(bar, text=tr("关闭"), command=self.destroy).pack(side="right")
         place_on_master_monitor(self, master, 980, 700)
 
         self._build()
@@ -734,7 +744,7 @@ DXF、绘图仪文件都是程序内置转换，没装 Office 也能正常打印
     def __init__(self, master):
         super().__init__(master)
         paint_dialog(self)          # 顶层底色跟上主题
-        self.title("使用说明")
+        self.title(tr("使用说明"))
         self.geometry("760x620")
         # 多显示器：跟着主窗口走，别跑到另一块屏上（实测不设就会开在主屏）
         self.transient(master)
@@ -743,7 +753,7 @@ DXF、绘图仪文件都是程序内置转换，没装 Office 也能正常打印
         txt.insert("1.0", self.TEXT)
         txt.configure(state="disabled")
         txt.pack(fill="both", expand=True)
-        ttk.Button(self, text="关闭", command=self.destroy).pack(pady=8)
+        ttk.Button(self, text=tr("关闭"), command=self.destroy).pack(pady=8)
 
 
 class AboutDialog(tk.Toplevel):
@@ -765,7 +775,7 @@ class AboutDialog(tk.Toplevel):
         self._bg = t.get("bg", "#f4f6fa")
         self._accent = t.get("accent_text", t.get("accent", "#1d4ed8"))
 
-        self.title("关于")
+        self.title(tr("关于"))
         self.configure(background=self._bg)
         self.resizable(True, True)
         self._photos = {}          # 必须留着引用，否则 Tk 会把图回收掉变成空白
@@ -774,7 +784,7 @@ class AboutDialog(tk.Toplevel):
         ttk.Label(self, text=f"版本 {version}", foreground=self._muted).pack()
         ttk.Label(self, text=APP_SLOGAN, wraplength=430, justify="left",
                   foreground=self._fg).pack(pady=(8, 2), padx=20)
-        ttk.Label(self, text="本地运行，文件不出本机", foreground=self._muted).pack(pady=(0, 10))
+        ttk.Label(self, text=tr("本地运行，文件不出本机"), foreground=self._muted).pack(pady=(0, 10))
 
         body = ttk.Frame(self)
         body.pack(fill="both", expand=True, padx=20)
@@ -790,7 +800,7 @@ class AboutDialog(tk.Toplevel):
                   "内置 16 个第三方组件：SumatraPDF（GPLv3）、PyMuPDF/MuPDF（AGPL-3.0）"
                   "以及 Pillow、NumPy、matplotlib 等宽松许可组件，\n"
                   "各自许可证全文随包附带，点下方按钮可直接查看。")
-        self._row(body, "担保", "本程序不提供任何担保（详见许可证第 15、16 条）。")
+        self._row(body, "担保", tr("本程序不提供任何担保（详见许可证第 15、16 条）。"))
         self._row(body, "作者", APP_AUTHOR)
         self._row(body, "反馈",
                   f"邮箱 {APP_EMAIL}\nGitHub {APP_GITHUB}\nQQ 群 {APP_QQ_GROUP}（{APP_AUTHOR} 开发学习）")
@@ -801,13 +811,13 @@ class AboutDialog(tk.Toplevel):
 
         btns = ttk.Frame(self)
         btns.pack(pady=14)
-        ttk.Button(btns, text="查看开源协议与第三方许可",
+        ttk.Button(btns, text=tr("查看开源协议与第三方许可"),
                    command=lambda: NoticesDialog(self)).pack(side="left", padx=6)
         # 「程序能跑但不对」时的一键回传：日志 + 环境 + 历史 + 设置打成 zip。
         # （程序完全起不来时用程序目录里的「急救_诊断.bat」，那条路更彻底。）
-        ttk.Button(btns, text="导出诊断包",
+        ttk.Button(btns, text=tr("导出诊断包"),
                    command=self._export_diagnose).pack(side="left", padx=6)
-        ttk.Button(btns, text="确定", command=self.destroy).pack(side="left", padx=6)
+        ttk.Button(btns, text=tr("确定"), command=self.destroy).pack(side="left", padx=6)
 
         # 按内容定高，但别超过屏幕的 9 成（小屏也能用）
         self.update_idletasks()
@@ -822,7 +832,7 @@ class AboutDialog(tk.Toplevel):
             path = build_bundle()
             size_kb = Path(path).stat().st_size / 1024
         except Exception as exc:                                   # noqa: BLE001
-            messagebox.showerror("导出诊断包", f"导出失败：{type(exc).__name__}: {exc}",
+            messagebox.showerror(tr("导出诊断包"), f"导出失败：{type(exc).__name__}: {exc}",
                                  parent=self)
             return
         ask = (f"已生成（{size_kb:.0f} KB）：\n{path}\n\n"
@@ -831,10 +841,10 @@ class AboutDialog(tk.Toplevel):
                "把这个 zip 发给开发者即可。\n\n"
                "现在打开它所在的文件夹吗？")
         try:
-            if messagebox.askyesno("导出诊断包", ask, parent=self):
+            if messagebox.askyesno(tr("导出诊断包"), ask, parent=self):
                 os.startfile(str(Path(path).parent))
         except Exception:
-            messagebox.showinfo("导出诊断包", f"已生成：\n{path}", parent=self)
+            messagebox.showinfo(tr("导出诊断包"), f"已生成：\n{path}", parent=self)
 
     def _row(self, parent, key: str, value: str):
         row = ttk.Frame(parent)
@@ -864,7 +874,7 @@ class AboutDialog(tk.Toplevel):
 
         head = ttk.Frame(parent)
         head.pack(fill="x")
-        ttk.Label(head, text="赞赏", width=6, foreground=self._muted).pack(side="left", anchor="n")
+        ttk.Label(head, text=tr("赞赏"), width=6, foreground=self._muted).pack(side="left", anchor="n")
         ttk.Label(head, text=(
             f"{APP_NAME}完全免费，数据也只留在你自己的电脑上。\n"
             "如果它帮到了你，可以请作者喝杯奶茶 ☕"), justify="left",
@@ -879,7 +889,7 @@ class AboutDialog(tk.Toplevel):
             lbl.pack()
             lbl.bind("<Button-1>", lambda _e, p=path, l=label, tp=tip: self._show_big(p, l, tp))
             ttk.Label(cell, text=label, foreground=self._fg).pack(pady=(3, 0))
-        ttk.Label(parent, text="点图片可放大，再用手机对应 App 的「扫一扫」",
+        ttk.Label(parent, text=tr("点图片可放大，再用手机对应 App 的「扫一扫」"),
                   foreground=self._muted).pack(pady=(4, 0))
 
     def _make_photo(self, path, box: int, key: str):
@@ -920,7 +930,7 @@ class HistoryDialog(tk.Toplevel):
         paint_dialog(self)          # 顶层底色跟上主题
         t = theme or current_theme()
         self.configure(background=t.get("bg", "#f4f6fa"))
-        self.title("打印历史")
+        self.title(tr("打印历史"))
         self.geometry("820x440")
         self.transient(master)
         self._records = [h for h in (history or []) if isinstance(h, dict)]
@@ -929,12 +939,12 @@ class HistoryDialog(tk.Toplevel):
         # 按钮行先占位，别被 Treeview 挤出窗口
         btns = ttk.Frame(self)
         btns.pack(side="bottom", fill="x", padx=8, pady=8)
-        self._btn_reload = ttk.Button(btns, text="重新打印这一批…",
+        self._btn_reload = ttk.Button(btns, text=tr("重新打印这一批…"),
                                       command=self._reload, state="disabled")
         self._btn_reload.pack(side="left")
-        self._btn_clear = ttk.Button(btns, text="清空历史", command=self._clear)
+        self._btn_clear = ttk.Button(btns, text=tr("清空历史"), command=self._clear)
         self._btn_clear.pack(side="left", padx=6)
-        ttk.Button(btns, text="关闭", command=self.destroy).pack(side="right")
+        ttk.Button(btns, text=tr("关闭"), command=self.destroy).pack(side="right")
 
         cols = ("时间", "输出方式", "文件数", "成功", "失败", "清单", "输出文件")
         self.tree = ttk.Treeview(self, columns=cols, show="headings")
@@ -981,20 +991,20 @@ class HistoryDialog(tk.Toplevel):
             return
         files = [str(p) for p in (rec.get("文件") or []) if p]
         if not files:
-            messagebox.showinfo("无法重打",
-                                "这条是旧版记录，当时没有保存文件清单，没法重新载入。",
+            messagebox.showinfo(tr("无法重打"),
+                                tr("这条是旧版记录，当时没有保存文件清单，没法重新载入。"),
                                 parent=self)
             return
         exist = [p for p in files if os.path.isfile(p)]
         if not exist:
-            messagebox.showwarning("文件已不在",
-                                   "这一批文件现在一个都找不到了（可能被移动或删除）。",
+            messagebox.showwarning(tr("文件已不在"),
+                                   tr("这一批文件现在一个都找不到了（可能被移动或删除）。"),
                                    parent=self)
             return
         missing = len(files) - len(exist)
         note = f"（另有 {missing} 个文件已找不到，会跳过）" if missing else ""
         if not messagebox.askyesno(
-                "重新打印这一批",
+                tr("重新打印这一批"),
                 f"把这一批 {len(exist)} 个文件重新加入列表{note}。\n\n"
                 "会**替换当前列表**；确认参数后再点「开始任务」才会打印，"
                 "现在不会立刻出纸。\n\n确定继续吗？", parent=self):
@@ -1002,7 +1012,7 @@ class HistoryDialog(tk.Toplevel):
         try:
             done = bool(self._on_reload(exist))
         except Exception as exc:                                   # noqa: BLE001
-            messagebox.showerror("载入失败", f"没能载入这一批：{exc}", parent=self)
+            messagebox.showerror(tr("载入失败"), f"没能载入这一批：{exc}", parent=self)
             return
         if done:
             self.destroy()
@@ -1011,21 +1021,21 @@ class HistoryDialog(tk.Toplevel):
         if not self._records:
             return
         if not messagebox.askyesno(
-                "清空打印历史",
+                tr("清空打印历史"),
                 f"确定清空全部 {len(self._records)} 条打印历史吗？\n\n"
                 "只清历史记录本身，不会删除任何输出文件；此操作不可撤销。",
                 parent=self):
             return
         from .config import save_history
         if not save_history([]):
-            messagebox.showerror("清空失败",
-                                 "没能写入历史文件（磁盘满或目录只读），历史未改动。",
+            messagebox.showerror(tr("清空失败"),
+                                 tr("没能写入历史文件（磁盘满或目录只读），历史未改动。"),
                                  parent=self)
             return
         self._records = []
         self.tree.delete(*self.tree.get_children())
         self._sync_buttons()
-        messagebox.showinfo("已清空", "打印历史已清空。", parent=self)
+        messagebox.showinfo(tr("已清空"), tr("打印历史已清空。"), parent=self)
 
 
 # ------------------------------------------------------------- 打印队列监控
@@ -1053,7 +1063,7 @@ class PrintQueueDialog(tk.Toplevel):
         paint_dialog(self)          # 顶层底色跟上主题
         t = theme or {}
         self.configure(background=t.get("bg", "#f4f6fa"))
-        self.title("打印队列监控")
+        self.title(tr("打印队列监控"))
         self.geometry("940x540")
         self.transient(master)
         place_on_master_monitor(self, master, 940, 540)
@@ -1076,7 +1086,7 @@ class PrintQueueDialog(tk.Toplevel):
     def _build(self, current: str):
         top = ttk.Frame(self)
         top.pack(fill="x", padx=8, pady=(8, 4))
-        ttk.Label(top, text="打印机：").pack(side="left")
+        ttk.Label(top, text=tr("打印机：")).pack(side="left")
         values = ["所有打印机"] + self._printers
         self._target_var = tk.StringVar(
             value=current if current in self._printers else "所有打印机")
@@ -1085,9 +1095,9 @@ class PrintQueueDialog(tk.Toplevel):
         cb.pack(side="left")
         cb.bind("<<ComboboxSelected>>", lambda e: self._force_refresh())
         self._auto_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(top, text="自动刷新", variable=self._auto_var,
+        ttk.Checkbutton(top, text=tr("自动刷新"), variable=self._auto_var,
                         style=CHECK_STYLE).pack(side="left", padx=10)
-        ttk.Button(top, text="立即刷新", command=self._force_refresh).pack(side="left")
+        ttk.Button(top, text=tr("立即刷新"), command=self._force_refresh).pack(side="left")
         self._stat_var = tk.StringVar(value="正在读取…")
         ttk.Label(top, textvariable=self._stat_var, style="Muted.TLabel").pack(side="right")
 
@@ -1114,14 +1124,14 @@ class PrintQueueDialog(tk.Toplevel):
 
         btns = ttk.Frame(self)
         btns.pack(fill="x", padx=8, pady=(8, 2))
-        ttk.Button(btns, text="暂停", command=lambda: self._do_action("pause")).pack(side="left")
-        ttk.Button(btns, text="恢复",
+        ttk.Button(btns, text=tr("暂停"), command=lambda: self._do_action("pause")).pack(side="left")
+        ttk.Button(btns, text=tr("恢复"),
                    command=lambda: self._do_action("resume")).pack(side="left", padx=6)
-        ttk.Button(btns, text="取消作业",
+        ttk.Button(btns, text=tr("取消作业"),
                    command=lambda: self._do_action("cancel")).pack(side="left", padx=6)
-        ttk.Button(btns, text="重新开始",
+        ttk.Button(btns, text=tr("重新开始"),
                    command=lambda: self._do_action("restart")).pack(side="left", padx=6)
-        ttk.Button(btns, text="关闭", command=self.close).pack(side="right")
+        ttk.Button(btns, text=tr("关闭"), command=self.close).pack(side="right")
         ttk.Label(self, text="提示：可多选（Ctrl / Shift 点选，Ctrl+A 全选）后批量操作；"
                             "取消作业不会收回已经打出来的纸。",
                   style="Muted.TLabel").pack(anchor="w", padx=10, pady=(0, 8))
@@ -1255,12 +1265,12 @@ class PrintQueueDialog(tk.Toplevel):
     def _do_action(self, action: str):
         jobs = self._selected_jobs()
         if not jobs:
-            messagebox.showinfo("提示", "请先选中要操作的作业（可多选）。", parent=self)
+            messagebox.showinfo(tr("提示"), tr("请先选中要操作的作业（可多选）。"), parent=self)
             return
         label = printer.JOB_ACTION_LABELS.get(action, action)
         if action == "cancel":
             if not messagebox.askyesno(
-                    "取消作业",
+                    tr("取消作业"),
                     f"确定取消选中的 {len(jobs)} 个作业吗？\n已经打出来的纸收不回来。",
                     parent=self):
                 return
@@ -1282,7 +1292,7 @@ class PrintQueueDialog(tk.Toplevel):
         label = printer.JOB_ACTION_LABELS.get(action, action)
         if errs:
             messagebox.showwarning(
-                "部分操作未成功",
+                tr("部分操作未成功"),
                 f"已{label} {ok} 个作业，{len(errs)} 个失败：\n" + "\n".join(errs[:5]),
                 parent=self)
         else:
@@ -1332,12 +1342,12 @@ class TaskDoneDialog(tk.Toplevel):
 
         btns = ttk.Frame(self)
         btns.pack(side="bottom", fill="x", padx=12, pady=10)
-        ttk.Button(btns, text="关闭", command=self.destroy).pack(side="right")
+        ttk.Button(btns, text=tr("关闭"), command=self.destroy).pack(side="right")
         if on_queue:
-            ttk.Button(btns, text="查看打印队列",
+            ttk.Button(btns, text=tr("查看打印队列"),
                        command=lambda: self._act(on_queue)).pack(side="right", padx=6)
         if on_open_output:
-            ttk.Button(btns, text="打开输出目录",
+            ttk.Button(btns, text=tr("打开输出目录"),
                        command=lambda: self._act(on_open_output)).pack(side="right", padx=6)
         if on_rerun:
             ttk.Button(btns, text=f"只重跑未成功的 {rerun_count} 个",
@@ -1410,7 +1420,7 @@ class EnvCheckDialog(tk.Toplevel):
         self._fg = t.get("fg", "#1f2937")
         self._muted = t.get("muted", "#4b5563")
         self.configure(background=self._bg)
-        self.title("打印环境自检")
+        self.title(tr("打印环境自检"))
         self.geometry("880x580")
         self.transient(master)
         self._q: queue.Queue = queue.Queue()
@@ -1423,17 +1433,17 @@ class EnvCheckDialog(tk.Toplevel):
         # 按钮行先占位（side="bottom"），否则内容一多会把按钮挤出窗口
         btns = ttk.Frame(self)
         btns.pack(side="bottom", fill="x", padx=10, pady=8)
-        self._btn_rerun = ttk.Button(btns, text="重新检测", command=self._start)
+        self._btn_rerun = ttk.Button(btns, text=tr("重新检测"), command=self._start)
         self._btn_rerun.pack(side="left")
-        self._btn_copy = ttk.Button(btns, text="复制报告", command=self._copy)
+        self._btn_copy = ttk.Button(btns, text=tr("复制报告"), command=self._copy)
         self._btn_copy.pack(side="left", padx=6)
-        self._btn_save = ttk.Button(btns, text="保存报告…", command=self._save)
+        self._btn_save = ttk.Button(btns, text=tr("保存报告…"), command=self._save)
         self._btn_save.pack(side="left", padx=6)
-        ttk.Button(btns, text="关闭", command=self.close).pack(side="right")
+        ttk.Button(btns, text=tr("关闭"), command=self.close).pack(side="right")
 
         head = ttk.Frame(self)
         head.pack(side="top", fill="x", padx=10, pady=(10, 4))
-        self._stat = ttk.Label(head, text="正在准备检测…", foreground=self._muted,
+        self._stat = ttk.Label(head, text=tr("正在准备检测…"), foreground=self._muted,
                                wraplength=820, justify="left")
         self._stat.pack(anchor="w")
         self._bar = ttk.Progressbar(self, mode="indeterminate")
@@ -1477,7 +1487,7 @@ class EnvCheckDialog(tk.Toplevel):
         self.txt.configure(state="normal")
         self.txt.delete("1.0", "end")
         self.txt.configure(state="disabled")
-        self._stat.configure(text="正在检测…（只读取环境，不会真的打印）")
+        self._stat.configure(text=tr("正在检测…（只读取环境，不会真的打印）"))
         for b in (self._btn_rerun, self._btn_copy, self._btn_save):
             b.configure(state="disabled")
         self._bar.start(12)
@@ -1561,16 +1571,16 @@ class EnvCheckDialog(tk.Toplevel):
         try:
             self.clipboard_clear()
             self.clipboard_append(self._report or "（还没有生成报告）")
-            self._stat.configure(text="报告已复制到剪贴板，可直接粘贴发送。")
+            self._stat.configure(text=tr("报告已复制到剪贴板，可直接粘贴发送。"))
         except Exception as exc:                                   # noqa: BLE001
-            messagebox.showwarning("复制失败", f"剪贴板不可用：{exc}", parent=self)
+            messagebox.showwarning(tr("复制失败"), f"剪贴板不可用：{exc}", parent=self)
 
     def _save(self):
         from tkinter import filedialog
         from .config import DATA_DIR
         from datetime import datetime
         path = filedialog.asksaveasfilename(
-            parent=self, title="保存自检报告", defaultextension=".txt",
+            parent=self, title=tr("保存自检报告"), defaultextension=".txt",
             initialdir=str(DATA_DIR),
             initialfile=f"打印环境自检_{datetime.now():%Y%m%d_%H%M%S}.txt",
             filetypes=[("文本文件", "*.txt")])
@@ -1582,7 +1592,7 @@ class EnvCheckDialog(tk.Toplevel):
                                   encoding="utf-8-sig")
             self._stat.configure(text=f"已保存：{path}")
         except Exception as exc:                                   # noqa: BLE001
-            messagebox.showerror("保存失败", f"没能写出报告：{exc}", parent=self)
+            messagebox.showerror(tr("保存失败"), f"没能写出报告：{exc}", parent=self)
 
     # ------------------------------------------------------------ 关闭
     def close(self):

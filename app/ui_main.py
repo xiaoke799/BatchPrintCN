@@ -15,6 +15,7 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from . import converters, engine, errlog, pdfops, printer, utils, winchrome
+from .i18n import LANG_EN, LANG_ZH, current_language, init_from_settings, set_language, tr
 from .config import (AFTER_PRINT_OPTIONS, APP_NAME, APP_TAGLINE, APP_VERSION,
                      COLLATE_OPTIONS, COLOR_OPTIONS, DATA_DIR, DUPLEX_OPTIONS,
                      EXCEL_FIT_OPTIONS, EXCEL_SCOPE_OPTIONS, NUP_OPTIONS,
@@ -169,6 +170,13 @@ class ToolTip:
 HINT_RE = "\n\n可以试试："          # 统一错误文案的「下一步」引导（见下文用法）
 
 
+def _app_title() -> str:
+    """窗口标题：英文模式下用英文名 + 英文标语。"""
+    if current_language() == "English":
+        return f"Batch Print Assistant  v{APP_VERSION}   —— {tr(APP_TAGLINE)}"
+    return f"{APP_NAME}  v{APP_VERSION}   —— {APP_TAGLINE}"
+
+
 class MainWindow:
     """主窗口。"""
 
@@ -215,25 +223,21 @@ class MainWindow:
         # 所有 tk.Menu：下拉/右键菜单是 Tk 自己画的，能跟着主题染色；
         # 只有窗口顶上那条菜单栏是 Windows 原生 HMENU，染色对它无效（见 _menu_style）。
         self._menus: list[tk.Menu] = []
+        self._poll_after_id = None
+        self._closing = False
 
-        root.title(f"{APP_NAME}  v{APP_VERSION}   —— {APP_TAGLINE}")
+        # 语言从设置文件读取（旧版本没有这个键 -> 中文）
+        init_from_settings()
+        root.title(_app_title())
         # 图标要在窗口映射出来**之前**设，否则会先闪一下 Tk 默认的羽毛图标
         try:
             winchrome.set_window_icon(root)
         except Exception:
             pass
+        self._rebuilding = False
+        self._saved_logs: list[str] = []
         self._setup_window_size()
-        self._init_style()
-        self._build_menu()
-        self._build_header()
-        self._build_toolbar()
-        # 底部（进度 / 状态 / 日志）先占位，再让文件列表去伸展，
-        # 否则列表会把状态栏和日志挤到看不见。
-        self._build_bottom()
-        self._build_body()
-        # 拖放要在所有容器都建好之后再注册：用户往窗口任意位置拖都能收
-        # （以前只注册了文件列表，拖到工具栏/右边参数区就没反应 —— 2026-10-08 用户报的）
-        self._setup_dnd()
+        self._build_ui()          # 末尾会注册拖放（语言切换重建界面时也会重挂）
         self._poll_queue()
         root.protocol("WM_DELETE_WINDOW", self.on_close)
         self._sync_toolbar_state()
@@ -241,7 +245,7 @@ class MainWindow:
         # 窗口图标 + 标题栏配色。必须等窗口真正映射出来，
         # 否则拿到的 HWND 还没有标题栏可设（会静默失败）。
         self._apply_window_chrome(later=True)
-        self.log(f"欢迎使用{APP_NAME}。文件全部在本机处理。")
+        self.log(tr("欢迎使用") + APP_NAME + tr("。文件全部在本机处理。"))
         # Office 能力探测较慢（要逐个启动 COM 组件），放到后台线程，避免开窗卡顿。
         # ⚠ 2026-10-11：这行占位文案**不许盖掉已经出现的警告** —— 第 223 行的
         # `_poll_queue()` 是同步排空一次队列的，只要开窗稍慢一点，打印机枚举的
@@ -250,8 +254,63 @@ class MainWindow:
         # 回来又写成"就绪" —— 用户永远看不到那句提示。
         # （`自测_启动不卡.py` 的偶发红就是这么来的；探针记录了状态栏每一次写入才定位到。）
         if not str(self.status_var.get()).startswith("⚠"):
-            self.status_var.set("正在检测 Office / WPS 转换能力……")
+            self.status_var.set(tr("正在检测 Office / WPS 转换能力……"))
         threading.Thread(target=self._detect_office_async, daemon=True).start()
+
+    def _build_ui(self):
+        """搭建/重建整棵界面控件树。语言切换时复用它，不丢数据与设置。"""
+        self._menus = []
+        # 旧控件会被 destroy；这些登记表必须一起清空，否则每切一次语言就累积
+        # 一批已销毁的控件，之后切主题/刷新工具栏状态会遍历到失效控件。
+        self._plain_widgets = []
+        self._tb_need_sel = []
+        self._tb_need_items = []
+        self._tb_lock_when_running = []
+        self._init_style()
+        self._build_menu()
+        self._build_header()
+        self._build_toolbar()
+        self._build_bottom()
+        self._build_body()
+        self._setup_dnd()
+
+    def toggle_language(self):
+        """在中文 / 英文之间切换，立即重建界面。
+
+        注意：设置里的枚举值（纸张、输出方式等）保持内部中文 key 不变，
+        只重建"显示层"；这样老场景/任务列表/命令行参数都不受影响。
+        """
+        if self.running:
+            messagebox.showinfo(tr("提示"), tr("任务运行中不能切换语言，请等任务结束后再试"),
+                                parent=self.root)
+            return
+        new = LANG_ZH if current_language() == LANG_EN else LANG_EN
+        set_language(new)
+        # 保留当前日志文本，重建后原样写回
+        saved = ""
+        try:
+            saved = self.log_text.get("1.0", "end-1c")
+        except Exception:
+            pass
+        self._rebuilding = True
+        self._cancel_pending_after()
+        for child in list(self.root.winfo_children()):
+            try:
+                child.destroy()
+            except Exception:
+                pass
+        self._build_ui()
+        self._rebuilding = False
+        if saved:
+            self.log_text.configure(state="normal")
+            self.log_text.insert("end", saved + "\n")
+            self.log_text.configure(state="disabled")
+        self.root.title(_app_title())
+        self.refresh_tree()
+        self._apply_window_chrome(later=True)
+        if not getattr(self, "_poll_after_id", None):
+            self._poll_queue()
+        self.log(tr("已切换界面语言为") + new)
 
     # -------------------------------------------------------------- 窗口 / 主题刷色
     def _apply_window_chrome(self, later: bool = False) -> None:
@@ -560,29 +619,29 @@ class MainWindow:
         m = self._make_menu(self.root)
         self.root.configure(menu=m)
         fmenu = self._make_menu(m)
-        fmenu.add_command(label="添加文件…", command=self.add_files)
-        fmenu.add_command(label="添加文件夹…", command=self.add_folder)
+        fmenu.add_command(label=tr("添加文件…"), command=self.add_files)
+        fmenu.add_command(label=tr("添加文件夹…"), command=self.add_folder)
         fmenu.add_separator()
-        fmenu.add_command(label="保存任务列表…", command=self.save_task)
-        fmenu.add_command(label="载入任务列表…", command=self.load_task)
+        fmenu.add_command(label=tr("保存任务列表…"), command=self.save_task)
+        fmenu.add_command(label=tr("载入任务列表…"), command=self.load_task)
         fmenu.add_separator()
-        fmenu.add_command(label="打印历史…",
+        fmenu.add_command(label=tr("打印历史…"),
                           command=lambda: HistoryDialog(
                               self.root, load_history(), self.theme,
                               on_reload=self._reload_history_batch))
-        fmenu.add_command(label="导出本次任务报告…", command=self.export_report)
+        fmenu.add_command(label=tr("导出本次任务报告…"), command=self.export_report)
         fmenu.add_separator()
-        fmenu.add_command(label="退出", command=self.on_close)
-        m.add_cascade(label="文件", menu=fmenu)
+        fmenu.add_command(label=tr("退出"), command=self.on_close)
+        m.add_cascade(label=tr("文件"), menu=fmenu)
 
         jmenu = self._make_menu(m)
-        jmenu.add_command(label="开始任务（F5）", command=self.start_job)
-        jmenu.add_command(label="重跑未成功项",
+        jmenu.add_command(label=tr("开始任务（F5）"), command=self.start_job)
+        jmenu.add_command(label=tr("重跑未成功项"),
                           command=lambda: self.start_job(only_pending=True))
-        jmenu.add_command(label="暂停 / 继续（F9）", command=self.toggle_pause)
+        jmenu.add_command(label=tr("暂停 / 继续（F9）"), command=self.toggle_pause)
         jmenu.add_separator()
-        jmenu.add_command(label="取消任务", command=self.cancel_job)
-        m.add_cascade(label="任务", menu=jmenu)
+        jmenu.add_command(label=tr("取消任务"), command=self.cancel_job)
+        m.add_cascade(label=tr("任务"), menu=jmenu)
         # 记住"任务"菜单，供 _sync_menu_states() 置灰用（2026-10-11 审计 3-D）。
         # 菜单项一律**按标签**匹配（Tk 支持用 label 当 index），不用数字下标——
         # 以后在菜单里插一项，置灰逻辑不会跟着错位。
@@ -590,22 +649,22 @@ class MainWindow:
 
 
         emenu = self._make_menu(m)
-        emenu.add_command(label="删除选中", command=self.remove_selected)
-        emenu.add_command(label="清空列表", command=self.clear_list)
+        emenu.add_command(label=tr("删除选中"), command=self.remove_selected)
+        emenu.add_command(label=tr("清空列表"), command=self.clear_list)
         emenu.add_separator()
-        emenu.add_command(label="上移", command=lambda: self.move(-1))
-        emenu.add_command(label="下移", command=lambda: self.move(1))
-        emenu.add_command(label="按文件名排序", command=lambda: self.sort_by(
+        emenu.add_command(label=tr("上移"), command=lambda: self.move(-1))
+        emenu.add_command(label=tr("下移"), command=lambda: self.move(1))
+        emenu.add_command(label=tr("按文件名排序"), command=lambda: self.sort_by(
             lambda i: natural_key(i.name), column="文件名"))
-        emenu.add_command(label="按类型排序", command=lambda: self.sort_by(
+        emenu.add_command(label=tr("按类型排序"), command=lambda: self.sort_by(
             lambda i: (i.kind, natural_key(i.name)), column="类型"))
-        emenu.add_command(label="反转顺序", command=lambda: self.sort_by(None, reverse=True))
+        emenu.add_command(label=tr("反转顺序"), command=lambda: self.sort_by(None, reverse=True))
         emenu.add_separator()
         self.reverse_var = tk.BooleanVar(value=bool(self.settings.get("反向顺序", False)))
-        emenu.add_checkbutton(label="打印时反向顺序（从最后一个文件开始）",
+        emenu.add_checkbutton(label=tr("打印时反向顺序（从最后一个文件开始）"),
                               variable=self.reverse_var,
                               command=lambda: self._set("反向顺序", bool(self.reverse_var.get())))
-        m.add_cascade(label="编辑", menu=emenu)
+        m.add_cascade(label=tr("编辑"), menu=emenu)
 
         scene_menu = self._make_menu(m)
         for name in SCENE_PRESETS:
@@ -613,45 +672,47 @@ class MainWindow:
                 label=f"套用「{name}」",
                 command=lambda n=name: (self.scene_var.set(n), self.apply_selected_scene()))
         scene_menu.add_separator()
-        scene_menu.add_command(label="把当前设置存为场景…", command=self.save_current_as_scene)
-        scene_menu.add_command(label="删除自定义场景…", command=self.delete_custom_scene)
+        scene_menu.add_command(label=tr("把当前设置存为场景…"), command=self.save_current_as_scene)
+        scene_menu.add_command(label=tr("删除自定义场景…"), command=self.delete_custom_scene)
         scene_menu.add_separator()
         # 导出/导入 = 把场景真正「共享给同事」（README 一直这么写，这里才落地）
-        scene_menu.add_command(label="导出场景给同事…", command=self.export_scenes)
-        scene_menu.add_command(label="从文件导入场景…", command=self.import_scenes)
-        m.add_cascade(label="常用场景", menu=scene_menu)
+        scene_menu.add_command(label=tr("导出场景给同事…"), command=self.export_scenes)
+        scene_menu.add_command(label=tr("从文件导入场景…"), command=self.import_scenes)
+        m.add_cascade(label=tr("常用场景"), menu=scene_menu)
 
         vmenu = self._make_menu(m)
-        vmenu.add_command(label="切换深色 / 浅色", command=self.toggle_theme)
-        vmenu.add_command(label="预览选中文件", command=self.preview_selected)
-        vmenu.add_command(label="显示 / 隐藏日志", command=self.toggle_log)
-        m.add_cascade(label="视图", menu=vmenu)
+        vmenu.add_command(label=tr("切换深色 / 浅色"), command=self.toggle_theme)
+        self.lang_menu_label = tr("🌐  Language: 中文 / English")
+        vmenu.add_command(label=self.lang_menu_label, command=self.toggle_language)
+        vmenu.add_command(label=tr("预览选中文件"), command=self.preview_selected)
+        vmenu.add_command(label=tr("显示 / 隐藏日志"), command=self.toggle_log)
+        m.add_cascade(label=tr("视图"), menu=vmenu)
 
         smenu = self._make_menu(m)
-        smenu.add_command(label="打开数据目录", command=lambda: self._open_path(str(DATA_DIR)))
-        smenu.add_command(label="设置默认输出目录…", command=self.choose_out_dir)
-        smenu.add_command(label="打印机属性…", command=self.open_printer_props)
-        smenu.add_command(label="打印测试页", command=self.print_test)
-        smenu.add_command(label="打印队列…", command=self.open_print_queue)
+        smenu.add_command(label=tr("打开数据目录"), command=lambda: self._open_path(str(DATA_DIR)))
+        smenu.add_command(label=tr("设置默认输出目录…"), command=self.choose_out_dir)
+        smenu.add_command(label=tr("打印机属性…"), command=self.open_printer_props)
+        smenu.add_command(label=tr("打印测试页"), command=self.print_test)
+        smenu.add_command(label=tr("打印队列…"), command=self.open_print_queue)
         smenu.add_separator()
-        smenu.add_command(label="添加资源管理器右键菜单", command=self.install_shell_menu)
-        smenu.add_command(label="移除资源管理器右键菜单", command=self.remove_shell_menu)
+        smenu.add_command(label=tr("添加资源管理器右键菜单"), command=self.install_shell_menu)
+        smenu.add_command(label=tr("移除资源管理器右键菜单"), command=self.remove_shell_menu)
         smenu.add_separator()
-        smenu.add_command(label="恢复默认设置", command=self.reset_settings)
-        m.add_cascade(label="设置", menu=smenu)
+        smenu.add_command(label=tr("恢复默认设置"), command=self.reset_settings)
+        m.add_cascade(label=tr("设置"), menu=smenu)
 
         hmenu = self._make_menu(m)
-        hmenu.add_command(label="使用说明", command=lambda: HelpDialog(self.root))
+        hmenu.add_command(label=tr("使用说明"), command=lambda: HelpDialog(self.root))
         # 打印不出来时的一键只读体检：报告可整段复制，用户报障直接发这段
         # （逻辑在 app/envcheck.py，绝不真打印、绝不改默认打印机）。
-        hmenu.add_command(label="打印环境自检…", command=self.open_env_check)
+        hmenu.add_command(label=tr("打印环境自检…"), command=self.open_env_check)
         # 第三方许可证全文的查看入口（AGPL/GPL 合规：点组件即可看全文）。
         # 名字要和窗口标题、README、使用说明里写的一致，否则用户照文档找不到。
-        hmenu.add_command(label="开源协议与第三方许可",
+        hmenu.add_command(label=tr("开源协议与第三方许可"),
                           command=lambda: NoticesDialog(self.root))
         hmenu.add_separator()
-        hmenu.add_command(label="关于", command=lambda: AboutDialog(self.root, APP_VERSION, self.theme))
-        m.add_cascade(label="帮助", menu=hmenu)
+        hmenu.add_command(label=tr("关于"), command=lambda: AboutDialog(self.root, APP_VERSION, self.theme))
+        m.add_cascade(label=tr("帮助"), menu=hmenu)
 
     # -------------------------------------------------------------- 顶部标题栏
     def _build_header(self):
@@ -769,11 +830,15 @@ class MainWindow:
         # ---- 右侧：只放"看"的操作，和左边"改列表"的动作分开，省得手滑 ----
         # pack 的 side="right" 是"越先放越靠右"，所以这里的顺序是倒着写的：
         #   先放主题 -> 再放日志 -> 分隔线 -> 最左边才是筛选框
+        self.btn_lang = ttk.Button(bar, text="🌐  EN" if current_language() == "中文" else "🌐  中",
+                                   width=6, style="Bar.TButton", command=self.toggle_language)
+        self.btn_lang.pack(side="right", padx=(1, 2), pady=4)
+        ToolTip(self.btn_lang, "中文 / English 界面切换，立即生效")
         self.btn_theme = ttk.Button(bar, text=self._theme_button_text(), width=8,
                                     style="Bar.TButton", command=self.toggle_theme)
-        self.btn_theme.pack(side="right", padx=(1, 5), pady=4)
+        self.btn_theme.pack(side="right", padx=(1, 3), pady=4)
         ToolTip(self.btn_theme, "浅色 / 深色主题来回切，马上生效")
-        self.btn_log = ttk.Button(bar, text="☰  隐藏日志", width=9, style="Bar.TButton",
+        self.btn_log = ttk.Button(bar, text=tr("☰  隐藏日志"), width=9, style="Bar.TButton",
                                   command=self.toggle_log)
         self.btn_log.pack(side="right", padx=1, pady=4)
         ToolTip(self.btn_log, "显示 / 隐藏下面的运行日志（日志里记着每个文件转换和打印的结果）")
@@ -788,7 +853,7 @@ class MainWindow:
             background="panel", highlightbackground="border", highlightcolor="border")
         fbox.pack(side="right", padx=(1, 3), pady=4)
         self._tk_paint(
-            tk.Label(fbox, text="筛选", background=t["panel"], foreground=t["muted"],
+            tk.Label(fbox, text=tr("筛选"), background=t["panel"], foreground=t["muted"],
                      font=(FONT_FAMILY, 9)),
             background="panel", foreground="muted").pack(side="left", padx=(8, 3))
         self.filter_entry = ttk.Entry(fbox, textvariable=self.filter_var, width=16)
@@ -871,7 +936,7 @@ class MainWindow:
             saved = {}
         for c in show_cols:
             # 点列头即可排序（再点一次反向）
-            self.tree.heading(c, text=c, command=lambda col=c: self.sort_by_column(col))
+            self.tree.heading(c, text=tr(c), command=lambda col=c: self.sort_by_column(col))
             # 伸缩列（「参数」）的宽度永远是"剩下的那些"，不读也不记：
             # 记下来的值只反映当时那个窗口有多宽，换个窗口就完全不对（实测用户设置里
             # 存着 参数=508，正是文件列表被挤得显示不全的来源之一）。
@@ -932,15 +997,15 @@ class MainWindow:
         # 常用场景一键套用（放在参数面板最上方，一眼就能看到）
         scene_bar = ttk.Frame(right)
         scene_bar.pack(fill="x", pady=(0, 4))
-        ttk.Label(scene_bar, text="常用场景").pack(side="left")
+        ttk.Label(scene_bar, text=tr("常用场景")).pack(side="left")
         self.scene_var = tk.StringVar()
         self.scene_combo = ttk.Combobox(scene_bar, textvariable=self.scene_var, width=22, state="readonly")
         self.scene_combo.pack(side="left", padx=4)
         ToolTip(self.scene_combo,
                 "选一个常见办公场景（如「试卷 / 讲义 2 合 1 双面」），\n"
                 "下面的参数会自动配好，直接点右下角「开始任务」即可")
-        ttk.Button(scene_bar, text="套用", width=6, command=self.apply_selected_scene).pack(side="left", padx=2)
-        ttk.Button(scene_bar, text="存为场景", width=9,
+        ttk.Button(scene_bar, text=tr("套用"), width=6, command=self.apply_selected_scene).pack(side="left", padx=2)
+        ttk.Button(scene_bar, text=tr("存为场景"), width=9,
                    command=self.save_current_as_scene).pack(side="left", padx=2)
         self.refresh_scenes()
 
@@ -1087,13 +1152,23 @@ class MainWindow:
     def _combo(self, parent, r: int, label: str, key: str, values, width=20,
                readonly=True, tip: str = ""):
         self._row(parent, r, label)
-        v = tk.StringVar(value=str(self.settings.get(key, "")))
-        cb = ttk.Combobox(parent, textvariable=v, values=values, width=width,
+        values = [str(x) for x in values]
+        # 显示值走 tr()，内部仍是中文原值：设置文件、引擎、命令行都不受语言影响。
+        shown = [tr(x) for x in values]
+        rev = {tr(x): x for x in values}
+        cur = str(self.settings.get(key, ""))
+        v = tk.StringVar(value=rev.get(cur, tr(cur)))
+        cb = ttk.Combobox(parent, textvariable=v, values=shown, width=width,
                           state="readonly" if readonly else "normal")
         cb.grid(row=r, column=1, sticky="w", padx=8, pady=4)
-        cb.bind("<<ComboboxSelected>>", lambda e, k=key, var=v: self._set(k, var.get()))
+        cb.bind("<<ComboboxSelected>>",
+                lambda e, k=key, var=v, m=rev: self._set(k, m.get(var.get(), var.get())))
         self.vars[key] = v
         self._widgets[key] = cb          # 记下控件，供「置灰不生效项」用（审计 S4-A）
+        # 记住反查表：_reload_setting_widgets 载入设置后要把显示值翻回译文
+        if not hasattr(self, "_combo_reverse"):
+            self._combo_reverse = {}
+        self._combo_reverse[key] = rev
         if tip:
             ToolTip(cb, tip)
         return cb
@@ -1198,6 +1273,8 @@ class MainWindow:
         try:
             v = self.vars.get("输出模式")
             mode = str(v.get()) if v is not None else ""
+            rev = getattr(self, "_combo_reverse", {}).get("输出模式", {})
+            mode = rev.get(mode, mode)
         except Exception:                                             # noqa: BLE001
             mode = ""
         printing = mode in self._PRINTING_MODES
@@ -1246,7 +1323,7 @@ class MainWindow:
         except Exception:                                         # noqa: BLE001
             pass
         try:
-            self.log(f"输入未生效：{key} —— {why}；当前值仍是 {value}")
+            self.log(tr(f"输入未生效：{key} —— {why}；当前值仍是 {value}"))
         except Exception:                                         # noqa: BLE001
             pass
         if keep:
@@ -1273,16 +1350,16 @@ class MainWindow:
 
     # ---- 页签1
     def _tab_basic(self):
-        f = self._scroll_tab("基本设置")
+        f = self._scroll_tab(tr("基本设置"))
         r = 0
-        self._combo(f, r, "输出方式", "输出模式", OUTPUT_MODES, width=22,
-                   tip="① 合并成一个 PDF 文件  ② 每个文件各出一个 PDF\n③ 直接发到打印机  ④ 先合并再打印")
+        self._combo(f, r, tr("输出方式"), "输出模式", OUTPUT_MODES, width=22,
+                   tip=tr("① 合并成一个 PDF 文件  ② 每个文件各出一个 PDF\n③ 直接发到打印机  ④ 先合并再打印"))
         # 输出方式一变就同步置灰（2026-10-11 审计 S4-A）
         _mv = self.vars.get("输出模式")
         if _mv is not None:
             _mv.trace_add("write", lambda *a: self._sync_mode_widgets())
         r += 1
-        self._row(f, r, "合并输出文件")
+        self._row(f, r, tr("合并输出文件"))
         box = ttk.Frame(f)
         box.grid(row=r, column=1, sticky="w", padx=8, pady=4)
         self.vars["输出文件"] = tk.StringVar(value=str(self.settings.get("输出文件", "")))
@@ -1291,9 +1368,9 @@ class MainWindow:
         ToolTip(e, "合并成一个文件时用它作文件名。\n"
                    "「每个文件夹合并成一个 PDF」会用各文件夹的名字，忽略这里填的名字。")
         e.bind("<FocusOut>", lambda ev: self._set("输出文件", self.vars["输出文件"].get()))
-        ttk.Button(box, text="选择…", width=6, command=self.choose_out_file).pack(side="left", padx=4)
+        ttk.Button(box, text=tr("选择…"), width=6, command=self.choose_out_file).pack(side="left", padx=4)
         r += 1
-        self._check(f, r, "合并结果保存到输入文件所在目录", "合并输出到输入目录",
+        self._check(f, r, tr("合并结果保存到输入文件所在目录"), "合并输出到输入目录",
                     column=1, tip=(
                         "默认勾上。勾上 = 合并出来的 PDF 放在第一个输入文件所在的文件夹，\n"
                         "        文件名仍用上面「合并输出文件」里填的名字。\n"
@@ -1302,16 +1379,16 @@ class MainWindow:
                         "不勾 = 按「合并输出文件」里填的完整路径输出（原来的做法）。\n"
                         "只在会合成一个文件的输出方式下生效。"))
         r += 1
-        self._row(f, r, "单独输出目录")
+        self._row(f, r, tr("单独输出目录"))
         box2 = ttk.Frame(f)
         box2.grid(row=r, column=1, sticky="w", padx=8, pady=4)
         self.vars["输出目录"] = tk.StringVar(value=str(self.settings.get("输出目录", "")))
         e2 = ttk.Entry(box2, textvariable=self.vars["输出目录"], width=32)
         e2.pack(side="left")
         e2.bind("<FocusOut>", lambda ev: self._set("输出目录", self.vars["输出目录"].get()))
-        ttk.Button(box2, text="选择…", width=6, command=self.choose_out_dir).pack(side="left", padx=4)
+        ttk.Button(box2, text=tr("选择…"), width=6, command=self.choose_out_dir).pack(side="left", padx=4)
         r += 1
-        self._row(f, r, "打印机")
+        self._row(f, r, tr("打印机"))
         pbox = ttk.Frame(f)
         pbox.grid(row=r, column=1, sticky="w", padx=8, pady=4)
         self.printer_var = tk.StringVar()
@@ -1319,12 +1396,12 @@ class MainWindow:
         self.printer_combo.pack(side="left")
         self.printer_combo.bind("<<ComboboxSelected>>",
                                 lambda e: self._set("打印机", self.printer_var.get()))
-        ttk.Button(pbox, text="刷新", width=6, command=self.refresh_printers).pack(side="left", padx=4)
+        ttk.Button(pbox, text=tr("刷新"), width=6, command=self.refresh_printers).pack(side="left", padx=4)
         self._widgets["打印机"] = self.printer_combo       # 供"只输出 PDF 时置灰"用（S4-A）
         r += 1
         # 「合并成一个文件输出」：不管选的是真实打印机还是虚拟打印机，
         # 都先把全部文件合成一个 PDF 落到「合并输出文件」里（2026-10-11 新增）。
-        self._check(f, r, "合并成一个文件输出（不再每个文件一个）", "合并成一个文件输出",
+        self._check(f, r, tr("合并成一个文件输出（不再每个文件一个）"), "合并成一个文件输出",
                     column=1, tip=(
                         "只在「输出方式 = 发送到打印机」时生效。\n"
                         "勾上 = 先把全部文件合成一个 PDF 写到上面的「合并输出文件」，\n"
@@ -1340,7 +1417,7 @@ class MainWindow:
         if _mv2 is not None:
             _mv2.trace_add("write", lambda *a: self._sync_mode_widgets())
         r += 1
-        self._row(f, r, "纸张来源（纸盒）")
+        self._row(f, r, tr("纸张来源（纸盒）"))
         sbox = ttk.Frame(f)
         sbox.grid(row=r, column=1, sticky="w", padx=8, pady=4)
         self.source_var = tk.StringVar(value=str(self.settings.get("纸张来源", "打印机默认")))
@@ -1348,28 +1425,28 @@ class MainWindow:
         self.source_combo.pack(side="left")
         self.source_combo.bind("<<ComboboxSelected>>",
                                lambda e: self._set("纸张来源", self.source_var.get()))
-        ttk.Button(sbox, text="刷新", width=6, command=self.refresh_sources).pack(side="left", padx=4)
+        ttk.Button(sbox, text=tr("刷新"), width=6, command=self.refresh_sources).pack(side="left", padx=4)
         self._widgets["纸张来源"] = self.source_combo       # 供"只输出 PDF 时置灰"用（S4-A）
         r += 1
-        self._spin(f, r, "打印份数", "份数", 1, 999)
+        self._spin(f, r, tr("打印份数"), "份数", 1, 999)
         r += 1
-        self._entry(f, r, "页码范围", "页码范围", 18,
-                   tip="只打指定页：1-3,5,8- 表示第 1~3 页、第 5 页、第 8 页到末页。\n留空 = 全部页")
+        self._entry(f, r, tr("页码范围"), "页码范围", 18,
+                   tip=tr("只打指定页：1-3,5,8- 表示第 1~3 页、第 5 页、第 8 页到末页。\n留空 = 全部页"))
         r += 1
-        self._combo(f, r, "单面 / 双面", "单双面", DUPLEX_OPTIONS,
-                   tip="长边翻转 = 像书本一样翻页（最常用）\n短边翻转 = 像台历一样翻页")
+        self._combo(f, r, tr("单面 / 双面"), "单双面", DUPLEX_OPTIONS,
+                   tip=tr("长边翻转 = 像书本一样翻页（最常用）\n短边翻转 = 像台历一样翻页"))
         r += 1
-        self._combo(f, r, "色彩", "色彩", COLOR_OPTIONS,
-                   tip="黑白（灰度）省墨，但页面会按图片方式重绘，文字不能再选中")
+        self._combo(f, r, tr("色彩"), "色彩", COLOR_OPTIONS,
+                   tip=tr("黑白（灰度）省墨，但页面会按图片方式重绘，文字不能再选中"))
         r += 1
-        ttk.Button(f, text="打印测试页", command=self.print_test).grid(row=r, column=1, sticky="w", padx=8, pady=6)
+        ttk.Button(f, text=tr("打印测试页"), command=self.print_test).grid(row=r, column=1, sticky="w", padx=8, pady=6)
         r += 1
-        ttk.Button(f, text="打开打印机属性…", command=self.open_printer_props).grid(
+        ttk.Button(f, text=tr("打开打印机属性…"), command=self.open_printer_props).grid(
             row=r, column=1, sticky="w", padx=8, pady=2)
         r += 1
         ttk.Separator(f, orient="horizontal").grid(row=r, column=0, columnspan=2, sticky="ew", pady=8)
         r += 1
-        self._check(f, r, "允许重复添加同一个文件", "允许重复文件", column=0, tip=(
+        self._check(f, r, tr("允许重复添加同一个文件"), "允许重复文件", column=0, tip=(
             "勾上（默认）= 同一个文件可以重复加进列表，按需要重复打印；\n"
             "取消 = 导入时自动跳过列表里已有（路径相同）的文件。"))
         r += 1
@@ -1379,55 +1456,55 @@ class MainWindow:
         self.refresh_printers()
     # ---- 页签2
     def _tab_layout(self):
-        f = self._scroll_tab("页面排版")
+        f = self._scroll_tab(tr("页面排版"))
         r = 0
-        self._combo(f, r, "纸张大小", "纸张", list(PAPER_SIZES_MM.keys()),
-                   tip="跟随原文件 = 保留原文档的纸张、方向和页边距，\n不会把原本一页的表格挤成两页")
+        self._combo(f, r, tr("纸张大小"), "纸张", list(PAPER_SIZES_MM.keys()),
+                   tip=tr("跟随原文件 = 保留原文档的纸张、方向和页边距，\n不会把原本一页的表格挤成两页"))
         r += 1
-        self._spin(f, r, "自定义纸宽（毫米）", "自定义纸宽毫米", 10, 2000, is_float=True)
+        self._spin(f, r, tr("自定义纸宽（毫米）"), "自定义纸宽毫米", 10, 2000, is_float=True)
         r += 1
-        self._spin(f, r, "自定义纸高（毫米）", "自定义纸高毫米", 10, 2000, is_float=True)
+        self._spin(f, r, tr("自定义纸高（毫米）"), "自定义纸高毫米", 10, 2000, is_float=True)
         r += 1
-        self._combo(f, r, "方向方式", "方向方式", ORIENT_MODE_OPTIONS, width=24,
-                   tip="同文档：横向的页横着打、纵向的页竖着打\n同打印机：不管方向，交给打印机驱动\n后两项：全部强制纵向 / 横向")
+        self._combo(f, r, tr("方向方式"), "方向方式", ORIENT_MODE_OPTIONS, width=24,
+                   tip=tr("同文档：横向的页横着打、纵向的页竖着打\n同打印机：不管方向，交给打印机驱动\n后两项：全部强制纵向 / 横向"))
         r += 1
         self._tk_paint(
-            ttk.Label(f, text="同文档=每页沿用原文档方向；同打印机=不干预，由打印机驱动决定",
+            ttk.Label(f, text=tr("同文档=每页沿用原文档方向；同打印机=不干预，由打印机驱动决定"),
                       wraplength=300, justify="left"),
             foreground="accent_text").grid(
             row=r, column=0, columnspan=2, sticky="w", padx=8, pady=2)
         r += 1
-        self._combo(f, r, "缩放方式", "缩放方式", SCALE_OPTIONS)
+        self._combo(f, r, tr("缩放方式"), "缩放方式", SCALE_OPTIONS)
         r += 1
-        self._spin(f, r, "自定义缩放（%）", "自定义缩放百分比", 1, 400)
+        self._spin(f, r, tr("自定义缩放（%）"), "自定义缩放百分比", 1, 400)
         r += 1
-        self._combo(f, r, "每张纸页数（拼版）", "每张纸页数", [str(x) for x in NUP_OPTIONS], width=8,
-                   tip="把 2 / 4 / 6 / 9 页缩小拼排到一张纸上，适合讲义、校样、草稿")
+        self._combo(f, r, tr("每张纸页数（拼版）"), "每张纸页数", [str(x) for x in NUP_OPTIONS], width=8,
+                   tip=tr("把 2 / 4 / 6 / 9 页缩小拼排到一张纸上，适合讲义、校样、草稿"))
         r += 1
-        self._combo(f, r, "拼版顺序", "拼版顺序", NUP_ORDER_OPTIONS)
+        self._combo(f, r, tr("拼版顺序"), "拼版顺序", NUP_ORDER_OPTIONS)
         r += 1
-        self._spin(f, r, "页边距（毫米）", "页边距毫米", 0, 60, is_float=True)
+        self._spin(f, r, tr("页边距（毫米）"), "页边距毫米", 0, 60, is_float=True)
         r += 1
-        self._spin(f, r, "拼版间距（毫米）", "拼版间距毫米", 0, 60, is_float=True)
+        self._spin(f, r, tr("拼版间距（毫米）"), "拼版间距毫米", 0, 60, is_float=True)
         r += 1
-        self._combo(f, r, "旋转角度", "旋转角度", ["0", "90", "180", "270"], width=8)
+        self._combo(f, r, tr("旋转角度"), "旋转角度", ["0", "90", "180", "270"], width=8)
         r += 1
-        self._check(f, r, "跳过空白页", "跳过空白页")
+        self._check(f, r, tr("跳过空白页"), "跳过空白页")
         r += 1
         # 界面给用户的可用范围（72~600）是引擎范围（36~1200，见 pdfops 的 _clamp）的子区间：
         # 界面上不该出现「选了会被引擎压回去」的值，这个包含关系由自测第 23 组守着。
-        self._spin(f, r, "黑白渲染分辨率", "灰度渲染分辨率", 72, 600)
+        self._spin(f, r, tr("黑白渲染分辨率"), "灰度渲染分辨率", 72, 600)
         r += 1
         ttk.Separator(f, orient="horizontal").grid(row=r, column=0, columnspan=2, sticky="ew", pady=8)
         r += 1
-        self._combo(f, r, "Excel 缩放", "Excel缩放方式", EXCEL_FIT_OPTIONS, width=24,
+        self._combo(f, r, tr("Excel 缩放"), "Excel缩放方式", EXCEL_FIT_OPTIONS, width=24,
                    tip="原样 = 完全沿用工作簿里设好的打印区域、页边距、纸张、\n"
                        "缩放和方向，程序一个字都不改\n"
                        "缩放到一页 = 内容只比一页多出一点点时（例如最后一行被挤到\n"
                        "第 2 页），按比例缩一点点压成一页，最省纸\n"
                        "缩放到一页宽 = 只压宽度，高度超出仍会分页")
         r += 1
-        self._combo(f, r, "Excel 导出范围", "Excel导出范围", EXCEL_SCOPE_OPTIONS, width=24)
+        self._combo(f, r, tr("Excel 导出范围"), "Excel导出范围", EXCEL_SCOPE_OPTIONS, width=24)
         r += 1
         self._tk_paint(
             ttk.Label(f, text="「原样」= 完全沿用工作簿里设好的打印区域、页边距、"
@@ -1439,113 +1516,113 @@ class MainWindow:
 
     # ---- 页签3
     def _tab_watermark(self):
-        f = self._scroll_tab("水印与页眉")
+        f = self._scroll_tab(tr("水印与页眉"))
         r = 0
-        self._check(f, r, "启用水印", "启用水印", column=0)
+        self._check(f, r, tr("启用水印"), "启用水印", column=0)
         r += 1
-        self._entry(f, r, "水印文字", "水印文字", 18)
+        self._entry(f, r, tr("水印文字"), "水印文字", 18)
         r += 1
-        self._spin(f, r, "水印字号", "水印字号", 6, 200)
+        self._spin(f, r, tr("水印字号"), "水印字号", 6, 200)
         r += 1
-        self._entry(f, r, "水印颜色（#RRGGBB）", "水印颜色", 12)
+        self._entry(f, r, tr("水印颜色（#RRGGBB）"), "水印颜色", 12)
         r += 1
-        self._spin(f, r, "水印透明度（0-1）", "水印透明度", 0, 1, is_float=True)
+        self._spin(f, r, tr("水印透明度（0-1）"), "水印透明度", 0, 1, is_float=True)
         r += 1
-        self._spin(f, r, "水印角度", "水印角度", 0, 360)
+        self._spin(f, r, tr("水印角度"), "水印角度", 0, 360)
         r += 1
-        self._check(f, r, "水印平铺整页", "水印平铺", column=0)
+        self._check(f, r, tr("水印平铺整页"), "水印平铺", column=0)
         r += 1
         ttk.Separator(f, orient="horizontal").grid(row=r, column=0, columnspan=2, sticky="ew", pady=8)
         r += 1
-        self._check(f, r, "启用页眉页脚", "启用页眉页脚", column=0)
+        self._check(f, r, tr("启用页眉页脚"), "启用页眉页脚", column=0)
         r += 1
-        self._entry(f, r, "页眉文字", "页眉文字", 18,
+        self._entry(f, r, tr("页眉文字"), "页眉文字", 18,
                     tip="可用变量：{文件名} {日期} {时间} {页码} {总页数}\n"
                         "例如：{日期}    {文件名}")
         r += 1
-        self._entry(f, r, "页脚文字", "页脚文字", 18,
+        self._entry(f, r, tr("页脚文字"), "页脚文字", 18,
                     tip="可用变量：{页码} {总页数} {日期} {时间} {文件名}\n"
                         "填了 {页码} 或 {总页数} 就不再自动追加「第 X 页 / 共 Y 页」，"
                         "避免重复")
         r += 1
-        self._check(f, r, "页眉显示文件名", "页眉显示文件名")
+        self._check(f, r, tr("页眉显示文件名"), "页眉显示文件名")
         r += 1
-        self._check(f, r, "页脚显示页码", "页脚显示页码")
+        self._check(f, r, tr("页脚显示页码"), "页脚显示页码")
         r += 1
-        self._spin(f, r, "页眉页脚字号", "页眉页脚字号", 6, 24)
+        self._spin(f, r, tr("页眉页脚字号"), "页眉页脚字号", 6, 24)
 
     # ---- 页签4
     def _tab_output(self):
-        f = self._scroll_tab("输出选项")
+        f = self._scroll_tab(tr("输出选项"))
         r = 0
-        self._check(f, r, "合并时插入书签（目录）", "合并时插入书签", column=0)
+        self._check(f, r, tr("合并时插入书签（目录）"), "合并时插入书签", column=0)
         r += 1
-        self._check(f, r, "书签按文件夹分组（两级）", "书签按文件夹分组", column=0,
+        self._check(f, r, tr("书签按文件夹分组（两级）"), "书签按文件夹分组", column=0,
                     tip="文件来自多个文件夹时，书签做成「文件夹 → 文件」两级；"
                         "只有一个文件夹时自动保持一级，不会多一层空壳")
         r += 1
-        self._check(f, r, "在最前面生成目录页", "合并时生成目录页", column=0,
+        self._check(f, r, tr("在最前面生成目录页"), "合并时生成目录页", column=0,
                     tip="按书签内容生成目录页（文件名 + 页码），目录页本身不盖页码；"
                         "装订成册（小册子）模式下自动跳过，避免目录被打散")
         r += 1
-        self._check(f, r, "每个文件前插入分隔页", "合并时插入分隔页", column=0)
+        self._check(f, r, tr("每个文件前插入分隔页"), "合并时插入分隔页", column=0)
         r += 1
-        self._check(f, r, "装订成册（骑马订小册子）", "装订成册（小册子）", column=0,
-                    tip="把页面按书本顺序重排并两页拼一张，打印后对折装订就是一本册子")
+        self._check(f, r, tr("装订成册（骑马订小册子）"), "装订成册（小册子）", column=0,
+                    tip=tr("把页面按书本顺序重排并两页拼一张，打印后对折装订就是一本册子"))
         r += 1
-        self._check(f, r, "在最前面插入封面页", "插入封面页", column=0)
+        self._check(f, r, tr("在最前面插入封面页"), "插入封面页", column=0)
         r += 1
-        self._entry(f, r, "封面页文字（可空）", "封面页文字", 18)
+        self._entry(f, r, tr("封面页文字（可空）"), "封面页文字", 18)
         r += 1
-        self._check(f, r, "合并后统一编页码", "合并后统一页码", column=0)
+        self._check(f, r, tr("合并后统一编页码"), "合并后统一页码", column=0)
         r += 1
-        self._check(f, r, "每个文件后留一页空白", "每文件后空一页", column=0)
+        self._check(f, r, tr("每个文件后留一页空白"), "每文件后空一页", column=0)
         r += 1
-        self._check(f, r, "完成后打开所在文件夹", "完成后打开文件夹", column=0)
+        self._check(f, r, tr("完成后打开所在文件夹"), "完成后打开文件夹", column=0)
         r += 1
-        self._check(f, r, "完成后打开 PDF", "完成后打开 PDF", column=0)
+        self._check(f, r, tr("完成后打开 PDF"), "完成后打开 PDF", column=0)
         r += 1
-        self._entry(f, r, "PDF 标题", "PDF标题", 18)
+        self._entry(f, r, tr("PDF 标题"), "PDF标题", 18)
         r += 1
-        self._entry(f, r, "PDF 作者", "PDF作者", 18)
+        self._entry(f, r, tr("PDF 作者"), "PDF作者", 18)
         r += 1
-        self._entry(f, r, "输出 PDF 打开密码（可空）", "打开密码", 18)
+        self._entry(f, r, tr("输出 PDF 打开密码（可空）"), "打开密码", 18)
         r += 1
-        self._entry(f, r, "源 PDF 密码（加密文件用）", "PDF打开密码", 18)
+        self._entry(f, r, tr("源 PDF 密码（加密文件用）"), "PDF打开密码", 18)
         r += 1
         ttk.Separator(f, orient="horizontal").grid(row=r, column=0, columnspan=2, sticky="ew", pady=8)
         r += 1
-        self._combo(f, r, "逐份方式", "逐份方式", COLLATE_OPTIONS, width=20,
-                   tip="打 3 份时：\n按文档 = 完整出完第一份再出第二份\n按页 = 先出 3 张第 1 页，再出 3 张第 2 页\n交给打印机 = 让打印机自己整理")
+        self._combo(f, r, tr("逐份方式"), "逐份方式", COLLATE_OPTIONS, width=20,
+                   tip=tr("打 3 份时：\n按文档 = 完整出完第一份再出第二份\n按页 = 先出 3 张第 1 页，再出 3 张第 2 页\n交给打印机 = 让打印机自己整理"))
         r += 1
-        self._combo(f, r, "打印后处理", "打印后操作", AFTER_PRINT_OPTIONS, width=18,
-                   tip="打印成功后自动处理源文件，适合「打印完就归档」的场景")
+        self._combo(f, r, tr("打印后处理"), "打印后操作", AFTER_PRINT_OPTIONS, width=18,
+                   tip=tr("打印成功后自动处理源文件，适合「打印完就归档」的场景"))
         r += 1
-        self._row(f, r, "处理后文件夹")
+        self._row(f, r, tr("处理后文件夹"))
         box = ttk.Frame(f)
         box.grid(row=r, column=1, sticky="w", padx=8, pady=4)
         self.vars["打印后文件夹"] = tk.StringVar(value=str(self.settings.get("打印后文件夹", "")))
         e = ttk.Entry(box, textvariable=self.vars["打印后文件夹"], width=26)
         e.pack(side="left")
         e.bind("<FocusOut>", lambda ev: self._set("打印后文件夹", self.vars["打印后文件夹"].get()))
-        ttk.Button(box, text="选择…", width=6, command=self.choose_after_dir).pack(side="left", padx=4)
+        ttk.Button(box, text=tr("选择…"), width=6, command=self.choose_after_dir).pack(side="left", padx=4)
         r += 1
-        ttk.Label(f, text="说明：合并书签会在 PDF 左侧生成目录，方便在合并后的大文件里快速跳转。",
+        ttk.Label(f, text=tr("说明：合并书签会在 PDF 左侧生成目录，方便在合并后的大文件里快速跳转。"),
                   style="Muted.TLabel", wraplength=300, justify="left").grid(
             row=r, column=0, columnspan=2, sticky="w", padx=8, pady=(6, 2))
 
     # ---- 页签5
     def _tab_selected(self):
-        f = self._scroll_tab("选中文件")
-        self.sel_label = ttk.Label(f, text="未选中文件", wraplength=380, justify="left")
+        f = self._scroll_tab(tr("选中文件"))
+        self.sel_label = ttk.Label(f, text=tr("未选中文件"), wraplength=380, justify="left")
         self.sel_label.grid(row=0, column=0, sticky="w", padx=8, pady=8)
-        ttk.Button(f, text="编辑该文件参数…", command=self.edit_file_settings).grid(
+        ttk.Button(f, text=tr("编辑该文件参数…"), command=self.edit_file_settings).grid(
             row=1, column=0, sticky="w", padx=8, pady=4)
-        ttk.Button(f, text="清除该文件专属参数", command=self.clear_file_override).grid(
+        ttk.Button(f, text=tr("清除该文件专属参数"), command=self.clear_file_override).grid(
             row=2, column=0, sticky="w", padx=8, pady=4)
-        ttk.Button(f, text="预览该文件", command=self.preview_selected).grid(
+        ttk.Button(f, text=tr("预览该文件"), command=self.preview_selected).grid(
             row=3, column=0, sticky="w", padx=8, pady=4)
-        ttk.Button(f, text="打开文件所在目录", command=self.open_file_dir).grid(
+        ttk.Button(f, text=tr("打开文件所在目录"), command=self.open_file_dir).grid(
             row=4, column=0, sticky="w", padx=8, pady=4)
         self.sel_summary = self._tk_paint(
             ttk.Label(f, text="", wraplength=380, justify="left"),
@@ -1572,15 +1649,15 @@ class MainWindow:
                                   background="panel")
         log_head.pack(fill="x")
         self._tk_paint(
-            tk.Label(log_head, text="运行日志", background=t["panel"],
+            tk.Label(log_head, text=tr("运行日志"), background=t["panel"],
                      foreground=t["muted"], font=(FONT_FAMILY, 9, "bold"), anchor="w"),
             background="panel", foreground="muted").pack(side="left", padx=(9, 0), pady=3)
         self._tk_paint(
-            tk.Label(log_head, text="转换进度、失败原因都会记在这里",
+            tk.Label(log_head, text=tr("转换进度、失败原因都会记在这里"),
                      background=t["panel"], foreground=t["muted"],
                      font=(FONT_FAMILY, 8), anchor="w"),
             background="panel", foreground="muted").pack(side="left", padx=(10, 0), pady=3)
-        ttk.Button(log_head, text="清空", width=5, style="Bar.TButton",
+        ttk.Button(log_head, text=tr("清空"), width=5, style="Bar.TButton",
                    command=self.clear_log).pack(side="right", padx=(2, 5), pady=1)
 
         log_body = self._tk_paint(tk.Frame(self.log_frame, background=t["panel"]),
@@ -1608,15 +1685,15 @@ class MainWindow:
         self.status_var = tk.StringVar(value="就绪")
         self.status_label = ttk.Label(row, textvariable=self.status_var, style="Muted.TLabel")
         self.status_label.pack(side="left")
-        self.btn_start = ttk.Button(row, text="▶  开始任务", command=self.start_job,
+        self.btn_start = ttk.Button(row, text=tr("▶  开始任务"), command=self.start_job,
                                     style="Accent.TButton")
         self.btn_start.pack(side="right", padx=(4, 0))
         ToolTip(self.btn_start, "按当前参数开始处理列表里的文件\n（快捷键 F5）")
-        self.btn_cancel = ttk.Button(row, text="取消", command=self.cancel_job,
+        self.btn_cancel = ttk.Button(row, text=tr("取消"), command=self.cancel_job,
                                      state="disabled", width=6)
         self.btn_cancel.pack(side="right", padx=4)
         ToolTip(self.btn_cancel, "中止当前任务（已经做完的文件不会回滚）")
-        self.btn_pause = ttk.Button(row, text="⏸  暂停", command=self.toggle_pause,
+        self.btn_pause = ttk.Button(row, text=tr("⏸  暂停"), command=self.toggle_pause,
                                     state="disabled", width=8)
         self.btn_pause.pack(side="right", padx=4)
         ToolTip(self.btn_pause,
@@ -1624,7 +1701,7 @@ class MainWindow:
                 "暂停停在「文件与文件之间」：正在转换或正在打印的那一份会先做完，\n"
                 "不会把文件做一半丢在那儿。适合中途要加纸、换纸盒、处理别的事。")
         self.root.bind("<F9>", lambda e: self.toggle_pause())
-        self.btn_open_out = ttk.Button(row, text="打开输出目录", command=self.open_out_dir,
+        self.btn_open_out = ttk.Button(row, text=tr("打开输出目录"), command=self.open_out_dir,
                                        width=11)
         self.btn_open_out.pack(side="right", padx=4)
         ToolTip(self.btn_open_out, "在资源管理器里打开这次任务输出所在的文件夹")
@@ -1660,7 +1737,7 @@ class MainWindow:
         中途改只会让人以为改动生效了）。
         """
         if getattr(self, "_editing_locked", False):
-            self.log("任务运行中：列表与参数已锁定。要改动请先点「取消」，或等任务结束。")
+            self.log(tr("任务运行中：列表与参数已锁定。要改动请先点「取消」，或等任务结束。"))
             return False
         return True
 
@@ -1674,8 +1751,8 @@ class MainWindow:
         if not preset:
             return
         self.apply_preset(preset)
-        self.log(f"已套用场景「{name}」")
-        self.status_var.set(f"已套用场景「{name}」，确认后点「开始任务」")
+        self.log(tr(f"已套用场景「{name}」"))
+        self.status_var.set(tr(f"已套用场景「{name}」，确认后点「开始任务」"))
 
     def apply_preset(self, preset: dict):
         """把一批参数写进设置并同步到界面控件。"""
@@ -1701,12 +1778,12 @@ class MainWindow:
         scenes[name] = dict(self.settings.data)
         save_custom_scenes(scenes)
         self.refresh_scenes()
-        self.log(f"已保存场景「{name}」")
+        self.log(tr(f"已保存场景「{name}」"))
 
     def delete_custom_scene(self):
         scenes = load_custom_scenes()
         if not scenes:
-            messagebox.showinfo("提示", "还没有保存过自定义场景")
+            messagebox.showinfo(tr("提示"), tr("还没有保存过自定义场景"))
             return
         names = list(scenes.keys())
         choice = self._choose_dialog("删除场景", "选择要删除的场景：", names)
@@ -1715,20 +1792,20 @@ class MainWindow:
         scenes.pop(choice, None)
         save_custom_scenes(scenes)
         self.refresh_scenes()
-        self.log(f"已删除场景「{choice}」")
+        self.log(tr(f"已删除场景「{choice}」"))
 
     def export_scenes(self):
         """把自定义场景存成一个 .json，发给同事就能导入。"""
         scenes = exportable_scenes(load_custom_scenes())
         if not scenes:
             messagebox.showinfo(
-                "导出场景",
+                tr("导出场景"),
                 "还没有自定义场景可以导出。\n\n"
                 "先在参数面板调好一套设置，点「存为场景」保存，再回来导出。")
             return
         default = f"小可打印场景_{time.strftime('%Y%m%d')}.json"
         path = filedialog.asksaveasfilename(
-            title="导出场景",
+            title=tr("导出场景"),
             defaultextension=".json",
             initialfile=default,
             filetypes=[("场景文件", "*.json"), ("所有文件", "*.*")])
@@ -1746,11 +1823,11 @@ class MainWindow:
             Path(path).write_text(
                 json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
         except Exception as exc:                                  # noqa: BLE001
-            messagebox.showerror("导出场景", f"写文件失败：{exc}")
+            messagebox.showerror(tr("导出场景"), f"写文件失败：{exc}")
             return
-        self.log(f"已导出 {len(scenes)} 个场景：{path}")
+        self.log(tr(f"已导出 {len(scenes)} 个场景：{path}"))
         messagebox.showinfo(
-            "导出场景",
+            tr("导出场景"),
             f"已导出 {len(scenes)} 个场景：\n{path}\n\n"
             "输出路径、打印机、密码这类只对这台机器有意义的设置不会写进文件，"
             "同事导入后会用自己的。")
@@ -1760,7 +1837,7 @@ class MainWindow:
         if not self._guard_editing():
             return
         path = filedialog.askopenfilename(
-            title="导入场景",
+            title=tr("导入场景"),
             filetypes=[("场景文件", "*.json"), ("所有文件", "*.*")])
         if not path:
             return
@@ -1768,7 +1845,7 @@ class MainWindow:
             incoming = parse_scene_file(
                 Path(path).read_text(encoding="utf-8", errors="replace"))
         except Exception as exc:                                  # noqa: BLE001
-            messagebox.showerror("导入场景", f"这个文件不能导入：\n{exc}")
+            messagebox.showerror(tr("导入场景"), f"这个文件不能导入：\n{exc}")
             return
         current = load_custom_scenes()
         overlap = [n for n in incoming if n in current]
@@ -1784,7 +1861,7 @@ class MainWindow:
             overwrite = (choice == "覆盖本地的")
         merged, added, replaced, skipped = merge_scenes(current, incoming, overwrite)
         if not save_custom_scenes(merged):
-            messagebox.showerror("导入场景", "保存失败（可能是磁盘满或目录只读）")
+            messagebox.showerror(tr("导入场景"), tr("保存失败（可能是磁盘满或目录只读）"))
             return
         self.refresh_scenes()
         self.log(f"已导入场景：新增 {added}、覆盖 {replaced}、"
@@ -1794,7 +1871,7 @@ class MainWindow:
             msg += "\n\n跳过的重名场景：" + "、".join(skipped[:6])
             if len(skipped) > 6:
                 msg += f" 等 {len(skipped)} 个"
-        messagebox.showinfo("导入场景", msg)
+        messagebox.showinfo(tr("导入场景"), msg)
 
     def _choose_dialog(self, title: str, prompt: str, options: list[str]) -> str:
         """简单的单选对话框（避免再引入额外依赖）。"""
@@ -1815,13 +1892,13 @@ class MainWindow:
             result["value"] = var.get()
             win.destroy()
 
-        ttk.Button(win, text="确定", command=ok).pack(pady=10)
+        ttk.Button(win, text=tr("确定"), command=ok).pack(pady=10)
         win.wait_window()
         return result["value"]
 
     # -------------------------------------------------------------- 文件列表操作
     def add_files(self):
-        paths = filedialog.askopenfilenames(title="选择要打印的文件", filetypes=self._filetypes())
+        paths = filedialog.askopenfilenames(title=tr("选择要打印的文件"), filetypes=self._filetypes())
         self._add(paths)
 
     def _filetypes(self):
@@ -1830,13 +1907,13 @@ class MainWindow:
         return [(parts[i], parts[i + 1]) for i in range(0, len(parts) - 1, 2)]
 
     def add_folder(self):
-        folder = filedialog.askdirectory(title="选择文件夹（会导入其中所有可打印文件）")
+        folder = filedialog.askdirectory(title=tr("选择文件夹（会导入其中所有可打印文件）"))
         if not folder:
             return
-        recursive = messagebox.askyesno("导入方式", "是否包含子文件夹里的文件？")
+        recursive = messagebox.askyesno(tr("导入方式"), tr("是否包含子文件夹里的文件？"))
         files = scan_folder(folder, recursive)
         if not files:
-            messagebox.showinfo("提示", "该文件夹里没有找到可打印的文件")
+            messagebox.showinfo(tr("提示"), tr("该文件夹里没有找到可打印的文件"))
             return
         # 按类型筛选
         kinds = list(dict.fromkeys(file_kind(p) for p in files))
@@ -1846,7 +1923,7 @@ class MainWindow:
             if picked:
                 files = [p for p in files if file_kind(p) in picked]
         if not files:
-            messagebox.showinfo("提示", "未勾选任何类型，已取消导入")
+            messagebox.showinfo(tr("提示"), tr("未勾选任何类型，已取消导入"))
             return
         self._add(files)
         self.log(f"从文件夹导入 {len(files)} 个文件：{folder}"
@@ -1870,13 +1947,13 @@ class MainWindow:
                 expanded.append(p)
         added = self._add_paths(expanded)
         if added:
-            self.status_var.set(f"已添加 {added} 个文件，共 {len(self.items)} 个")
+            self.status_var.set(tr(f"已添加 {added} 个文件，共 {len(self.items)} 个"))
             self._count_pages_async()
         if archives:
             # 解压放到工作线程做：解压是磁盘密集的活，之前**在界面线程里同步做**，
             # 一个 20000 条目的压缩包能让窗口僵住 22 秒、点不动也取消不了
             # （二轮审查 A1）。这里只把结果通过队列送回主线程入库。
-            self.status_var.set(f"正在展开 {len(archives)} 个压缩包…")
+            self.status_var.set(tr(f"正在展开 {len(archives)} 个压缩包…"))
             self.log("正在展开压缩包：" + "、".join(Path(a).name for a in archives[:5])
                      + ("…" if len(archives) > 5 else ""))
             threading.Thread(target=self._expand_archives_worker,
@@ -1957,7 +2034,7 @@ class MainWindow:
     def clear_list(self):
         if not self._guard_editing():
             return
-        if self.items and not messagebox.askyesno("确认", "确定清空文件列表？"):
+        if self.items and not messagebox.askyesno(tr("确认"), tr("确定清空文件列表？")):
             return
         self.items.clear()
         self.refresh_tree()
@@ -1979,9 +2056,9 @@ class MainWindow:
         self.refresh_tree()
         self._update_headings()
         if column:
-            self.status_var.set(f"已按「{column}」{'降序' if reverse else '升序'}排列")
+            self.status_var.set(tr(f"已按「{column}」{'降序' if reverse else '升序'}排列"))
         else:
-            self.status_var.set("已反转列表顺序（列表顺序就是打印顺序）")
+            self.status_var.set(tr("已反转列表顺序（列表顺序就是打印顺序）"))
 
     # -------------------------------------------------------------- 排序
     def _column_key(self, col: str):
@@ -2026,14 +2103,14 @@ class MainWindow:
             self.items.sort(key=self._column_key("文件名"), reverse=self.sort_desc)
         self.refresh_tree()
         self._update_headings()
-        self.status_var.set(f"已按「{col}」{'降序' if self.sort_desc else '升序'}排列")
+        self.status_var.set(tr(f"已按「{col}」{'降序' if self.sort_desc else '升序'}排列"))
 
     def _update_headings(self):
         """在排序列的标题上显示 ▲ / ▼。"""
         for c in self.tree["displaycolumns"]:
-            base = c
+            base = tr(c)
             if c == self.sort_column:
-                base = f"{c} {'▼' if self.sort_desc else '▲'}"
+                base = f"{base} {'▼' if self.sort_desc else '▲'}"
             try:
                 self.tree.heading(c, text=base)
             except Exception:
@@ -2094,10 +2171,10 @@ class MainWindow:
         keep = [item.iid for item in self._selected_items()] if keep_selection else []
         self.tree.delete(*self.tree.get_children())
         for n, item in self._visible_items():
-            ov = "跟随全局" if item.override is None else "自定义"
+            ov = tr("跟随全局") if item.override is None else tr("自定义")
             self.tree.insert("", "end", iid=item.iid,
                              values=(n, item.name, item.kind, item.size_text,
-                                     item.pages or "", item.page_size, item.status,
+                                     item.pages or "", item.page_size, tr(item.status),
                                      ov, item.path))
         for iid in keep:
             with contextlib.suppress(Exception):
@@ -2108,7 +2185,7 @@ class MainWindow:
             self.status_var.set(f"筛选出 {shown} / {total} 个文件"
                                 f"（打印顺序仍按完整列表算）")
         else:
-            self.status_var.set(f"共 {total} 个文件")
+            self.status_var.set(tr(f"共 {total} 个文件"))
         try:
             self.btn_filter_clear.configure(
                 state="normal" if self._filter_text() else "disabled")
@@ -2159,7 +2236,7 @@ class MainWindow:
             if not getattr(self, "_dragging", False):
                 self._dragging = True
                 self.tree.configure(style="Drop.Treeview")
-                self.log("松手即添加：把文件/文件夹拖到窗口任意位置都可以")
+                self.log(tr("松手即添加：把文件/文件夹拖到窗口任意位置都可以"))
         except Exception:
             pass
         return "break"
@@ -2187,7 +2264,7 @@ class MainWindow:
                 files.append(p)
         if files:
             self._add(files)
-            self.log(f"拖放导入 {len(files)} 个文件")
+            self.log(tr(f"拖放导入 {len(files)} 个文件"))
         return "break"
 
     def _selected_items(self) -> list[FileItem]:
@@ -2202,7 +2279,7 @@ class MainWindow:
         sel = self._selected_items()
         self._sync_toolbar_state()
         if not sel:
-            self.sel_label.configure(text="未选中文件")
+            self.sel_label.configure(text=tr("未选中文件"))
             self.sel_summary.configure(text="")
             return
         item = sel[0]
@@ -2617,7 +2694,7 @@ class MainWindow:
                 self.root.after_cancel(job)
             self._fit_job = None
         self._save_column_widths(self._col_widths)
-        self.log("已恢复默认列宽")
+        self.log(tr("已恢复默认列宽"))
 
     def _popup_menu(self, event):
         iid = self.tree.identify_row(event.y)
@@ -2629,17 +2706,17 @@ class MainWindow:
         menu = getattr(self, "_popup", None)
         if menu is None:
             menu = self._make_menu(self.root)
-            menu.add_command(label="预览", command=self.preview_selected)
-            menu.add_command(label="文件参数…", command=self.edit_file_settings)
+            menu.add_command(label=tr("预览"), command=self.preview_selected)
+            menu.add_command(label=tr("文件参数…"), command=self.edit_file_settings)
             menu.add_separator()
-            menu.add_command(label="上移", command=lambda: self.move(-1))
-            menu.add_command(label="下移", command=lambda: self.move(1))
-            menu.add_command(label="删除", command=self.remove_selected)
+            menu.add_command(label=tr("上移"), command=lambda: self.move(-1))
+            menu.add_command(label=tr("下移"), command=lambda: self.move(1))
+            menu.add_command(label=tr("删除"), command=self.remove_selected)
             menu.add_separator()
-            menu.add_command(label="打开文件所在目录", command=self.open_file_dir)
+            menu.add_command(label=tr("打开文件所在目录"), command=self.open_file_dir)
             menu.add_separator()
-            menu.add_command(label="自适应列宽（按内容）", command=self._menu_autofit)
-            menu.add_command(label="恢复默认列宽", command=self.reset_column_widths)
+            menu.add_command(label=tr("自适应列宽（按内容）"), command=self._menu_autofit)
+            menu.add_command(label=tr("恢复默认列宽"), command=self.reset_column_widths)
             self._popup = menu
         self.tree.selection_set(self.tree.selection())    # 触发一次选中态同步
         self._sync_toolbar_state()
@@ -2665,19 +2742,19 @@ class MainWindow:
                 self.log(f"已按内容自适应列宽；窗口太窄，{('、'.join(cut))} 列仍可能显示不全，"
                          f"把窗口拉宽或双击该列的分隔线即可")
             else:
-                self.log("已按内容自适应列宽")
+                self.log(tr("已按内容自适应列宽"))
         else:
-            self.log("列宽已经是最合适的了")
+            self.log(tr("列宽已经是最合适的了"))
 
     def _open_path(self, path: str):
         try:
             os.startfile(path)  # noqa
         except Exception as exc:
-            messagebox.showerror("错误", f"打开失败：{exc}")
+            messagebox.showerror(tr("错误"), f"打开失败：{exc}")
 
     # -------------------------------------------------------------- 参数设置
     def choose_out_file(self):
-        path = filedialog.asksaveasfilename(title="合并输出为一个 PDF 文件",
+        path = filedialog.asksaveasfilename(title=tr("合并输出为一个 PDF 文件"),
                                             defaultextension=".pdf",
                                             filetypes=[("PDF 文件", "*.pdf")],
                                             initialdir=str(OUT_DIR))
@@ -2686,14 +2763,14 @@ class MainWindow:
             self._set("输出文件", path)
 
     def choose_out_dir(self):
-        path = filedialog.askdirectory(title="选择单独输出 PDF 的目录", initialdir=str(OUT_DIR))
+        path = filedialog.askdirectory(title=tr("选择单独输出 PDF 的目录"), initialdir=str(OUT_DIR))
         if path:
             if "输出目录" in self.vars:
                 self.vars["输出目录"].set(path)
             self._set("输出目录", path)
 
     def choose_after_dir(self):
-        path = filedialog.askdirectory(title="选择打印后移动 / 复制到的文件夹")
+        path = filedialog.askdirectory(title=tr("选择打印后移动 / 复制到的文件夹"))
         if path:
             self.vars["打印后文件夹"].set(path)
             self._set("打印后文件夹", path)
@@ -2767,7 +2844,7 @@ class MainWindow:
         if getattr(self, "_printers_busy", False):
             return
         self._printers_busy = True
-        self.status_var.set("正在读取打印机列表…")
+        self.status_var.set(tr("正在读取打印机列表…"))
 
         def work():
             try:
@@ -2797,7 +2874,7 @@ class MainWindow:
             # 才在底层报一个用户看不懂的错，而且占位文字会被存进设置文件。
             self.printer_var.set(names[0])
             self.settings.set("打印机", "")
-            self.status_var.set("⚠ 未检测到打印机：请检查打印机是否已连接并开机")
+            self.status_var.set(tr("⚠ 未检测到打印机：请检查打印机是否已连接并开机"))
             with contextlib.suppress(Exception):
                 self.source_combo.configure(values=["打印机默认"])
                 self.source_var.set("打印机默认")
@@ -2808,7 +2885,7 @@ class MainWindow:
             # 而界面上看不出任何异常。现在明确提示，并把不认得的名字记录下来。
             self.log(f"⚠ 原来用的打印机「{saved or cur}」当前不可用，"
                      f"已临时改用「{names[0]}」，请确认后再开始任务")
-            self.status_var.set(f"⚠ 原打印机「{saved or cur}」不可用，已临时改用「{names[0]}」")
+            self.status_var.set(tr(f"⚠ 原打印机「{saved or cur}」不可用，已临时改用「{names[0]}」"))
             cur = names[0]
         self.printer_var.set(cur)
         self.settings.set("打印机", cur)
@@ -2855,7 +2932,7 @@ class MainWindow:
         except Exception as exc:
             # 纸盒枚举失败不影响打印（驱动会用默认纸盒），但要留一行日志，
             # 否则用户报"纸盒选项是空的"时完全没有线索。
-            self.log(f"读取打印机纸盒失败（将使用打印机默认纸盒）：{exc}")
+            self.log(tr(f"读取打印机纸盒失败（将使用打印机默认纸盒）：{exc}"))
 
     def open_printer_props(self):
         try:
@@ -2863,7 +2940,7 @@ class MainWindow:
         except Exception as exc:
             # 错误文案统一（2026-10-11 审计 3-D）：说清**哪一步**失败 + 原始信息 + 下一步，
             # 而不是甩一个标题叫「错误」的裸异常给用户猜。
-            messagebox.showerror("打开打印机属性失败",
+            messagebox.showerror(tr("打开打印机属性失败"),
                                  f"{exc}" + HINT_RE + "换一台打印机再试，或到"
                                  "「设置 → 蓝牙和其他设备 → 打印机和扫描仪」"
                                  "里确认这台打印机还在、且驱动正常。")
@@ -2872,9 +2949,9 @@ class MainWindow:
         try:
             msg = printer.print_test_page(self.printer_var.get())
             self.log("测试页：" + msg)
-            messagebox.showinfo("提示", msg)
+            messagebox.showinfo(tr("提示"), msg)
         except Exception as exc:
-            messagebox.showerror("打印测试页失败",
+            messagebox.showerror(tr("打印测试页失败"),
                                  f"{exc}" + HINT_RE + "先确认打印机已开机、"
                                  "纸盒有纸、没有卡纸；也可以点「打印机属性」"
                                  "看一眼端口是否指向了正确的那台设备。")
@@ -2910,7 +2987,7 @@ class MainWindow:
                 pass
         names = printer.list_printers()
         if not names:
-            messagebox.showinfo("提示", "系统里没有找到打印机。")
+            messagebox.showinfo(tr("提示"), tr("系统里没有找到打印机。"))
             return
         self._queue_dlg = PrintQueueDialog(self.root, names, self.printer_var.get(),
                                            self.theme)
@@ -2920,7 +2997,7 @@ class MainWindow:
             return
         sel = self._selected_items()
         if not sel:
-            messagebox.showinfo("提示", "请先在左侧选中一个文件")
+            messagebox.showinfo(tr("提示"), tr("请先在左侧选中一个文件"))
             return
         item = sel[0]
         dlg = FileSettingsDialog(self.root, item, self.settings, self.theme)
@@ -2933,10 +3010,10 @@ class MainWindow:
             return
         if result is None and item.override is not None:
             item.override = None
-            self.log(f"已清除专属参数：{item.name}")
+            self.log(tr(f"已清除专属参数：{item.name}"))
         elif result is not None:
             item.override = result
-            self.log(f"已设置专属参数：{item.name}")
+            self.log(tr(f"已设置专属参数：{item.name}"))
         self.refresh_tree()
         self._on_select()
 
@@ -2954,12 +3031,12 @@ class MainWindow:
             from . import shellmenu
             shellmenu.install()
         except Exception as exc:                                   # noqa: BLE001
-            messagebox.showerror("右键菜单", f"添加失败：{exc}")
+            messagebox.showerror(tr("右键菜单"), f"添加失败：{exc}")
             return
         self.log("已添加资源管理器右键菜单（文件/文件夹 → 右键 →"
                  "「用小可批量打印打开」）")
         messagebox.showinfo(
-            "右键菜单",
+            tr("右键菜单"),
             "已添加。\n\n"
             "在资源管理器里选中文件或文件夹，右键就能看到"
             "「用小可批量打印打开」。\n"
@@ -2970,15 +3047,15 @@ class MainWindow:
             from . import shellmenu
             shellmenu.remove()
         except Exception as exc:                                   # noqa: BLE001
-            messagebox.showerror("右键菜单", f"移除失败：{exc}")
+            messagebox.showerror(tr("右键菜单"), f"移除失败：{exc}")
             return
-        self.log("已移除资源管理器右键菜单")
-        messagebox.showinfo("右键菜单", "已移除。")
+        self.log(tr("已移除资源管理器右键菜单"))
+        messagebox.showinfo(tr("右键菜单"), tr("已移除。"))
 
     def reset_settings(self):
         if not self._guard_editing():
             return
-        if not messagebox.askyesno("确认", "恢复所有参数为默认值？"):
+        if not messagebox.askyesno(tr("确认"), tr("恢复所有参数为默认值？")):
             return
         from .config import DEFAULT_SETTINGS
         self.settings = PrintSettings(dict(DEFAULT_SETTINGS))
@@ -2991,7 +3068,7 @@ class MainWindow:
             self.refresh_printers()
         self.refresh_tree()
         self._count_pages_async()
-        messagebox.showinfo("提示", "已恢复默认设置" if ok
+        messagebox.showinfo(tr("提示"), "已恢复默认设置" if ok
                             else "已恢复默认设置（但设置文件写入失败，重启后会丢失）")
 
     def toggle_theme(self):
@@ -3025,8 +3102,8 @@ class MainWindow:
         self._apply_window_chrome()
         # 下拉菜单和右键菜单是 Tk 自己画的，可以跟着主题走
         self._recolor_menus()
-        self.status_var.set(f"已切换为{name}主题")
-        self.log(f"已切换为{name}主题")
+        self.status_var.set(tr(f"已切换为{name}主题"))
+        self.log(tr(f"已切换为{name}主题"))
 
     def toggle_log(self):
         """显示 / 隐藏运行日志；按钮文字跟着当前状态走，不点也知道现在是什么状态。"""
@@ -3040,6 +3117,10 @@ class MainWindow:
         self._sync_log_button()
         self._sync_toolbar_state()
 
+    def _log_button_text(self) -> str:
+        shown = getattr(self, "_log_shown", True)
+        return ("☰  " + tr("隐藏日志")) if shown else ("☰  " + tr("显示日志"))
+
     def _sync_log_button(self):
         btn = getattr(self, "btn_log", None)
         if btn is None:
@@ -3048,7 +3129,7 @@ class MainWindow:
         # 会让按钮一开始就写着"显示日志"（明明日志就在那儿）
         shown = getattr(self, "_log_shown", True)
         try:
-            btn.configure(text="☰  隐藏日志" if shown else "☰  显示日志")
+            btn.configure(text=("☰  " + tr("隐藏日志")) if shown else ("☰  " + tr("显示日志")))
         except Exception:
             pass
 
@@ -3058,7 +3139,7 @@ class MainWindow:
             return
         sel = self._selected_items()
         if not sel:
-            messagebox.showinfo("提示", "请先选中一个文件")
+            messagebox.showinfo(tr("提示"), tr("请先选中一个文件"))
             return
         item = sel[0]
         key = self._preview_key(item)
@@ -3068,7 +3149,7 @@ class MainWindow:
             return
         # 转换 + 排版放到工作线程：以前整段在主线程同步跑，大 Word/Excel
         # 一预览界面就"未响应"，用户以为程序死了。
-        self.status_var.set("正在转换预览……")
+        self.status_var.set(tr("正在转换预览……"))
         with contextlib.suppress(Exception):
             self.root.config(cursor="watch")
         self.progress.configure(mode="indeterminate")
@@ -3129,8 +3210,8 @@ class MainWindow:
         with contextlib.suppress(Exception):
             self.root.config(cursor="")
         if err is not None:
-            self.status_var.set("预览失败")
-            messagebox.showerror("预览失败",
+            self.status_var.set(tr("预览失败"))
+            messagebox.showerror(tr("预览失败"),
                                  f"{err}" + HINT_RE + "确认这个文件没有被"
                                  "别的程序占用；如果是加密 PDF，请先在上面"
                                  "填入打开密码。")
@@ -3141,7 +3222,7 @@ class MainWindow:
                 os.remove(old)
         self.preview_cache[key] = out
         self._preview_temps.add(out)
-        self.status_var.set("预览已生成")
+        self.status_var.set(tr("预览已生成"))
         PreviewWindow(self.root, out, title=f"预览 · {item.name}", theme=self.theme)
 
     # -------------------------------------------------------------- 任务
@@ -3222,14 +3303,14 @@ class MainWindow:
             return
         self._commit_focused_entry()
         if not self.items:
-            messagebox.showinfo("提示", "请先添加要打印的文件")
+            messagebox.showinfo(tr("提示"), tr("请先添加要打印的文件"))
             return
         items = self.items
         if only_pending:
             # 「重跑未成功项」：只跑失败/没跑到的，已成功的绝不重打（重复出纸最恼火）
             items = pending_items(self.items)
             if not items:
-                messagebox.showinfo("提示", "列表里没有未成功的文件，不需要重跑。")
+                messagebox.showinfo(tr("提示"), tr("列表里没有未成功的文件，不需要重跑。"))
                 return
             skipped = len(self.items) - len(items)
             self.log(f"只重跑未成功项：本次跑 {len(items)} 个文件"
@@ -3242,11 +3323,11 @@ class MainWindow:
             _needs_out_file.append("发送到打印机")
         if mode in _needs_out_file:
             if not self.settings.get("输出文件"):
-                messagebox.showwarning("提示", "请先设置合并输出的 PDF 文件名")
+                messagebox.showwarning(tr("提示"), tr("请先设置合并输出的 PDF 文件名"))
                 return
         if mode in ("发送到打印机", "合并为一个 PDF 并打印"):
             if not self.settings.get("打印机"):
-                messagebox.showwarning("提示", "请先选择打印机")
+                messagebox.showwarning(tr("提示"), tr("请先选择打印机"))
                 return
             pr = str(self.settings.get("打印机", ""))
             _merge_one = bool(self.settings.get("合并成一个文件输出", False))
@@ -3284,11 +3365,11 @@ class MainWindow:
                 self.log("命令行自动开始：已跳过「本次不会打印」确认框"
                          f"（当前输出方式「{mode}」只生成 PDF，不发打印机）")
             elif not messagebox.askyesno(
-                    "本次不会打印",
+                    tr("本次不会打印"),
                     f"当前「输出方式」是「{mode}」—— 只会生成 PDF 文件，不会发到打印机。\n\n"
                     f"要真的打印：把「输出方式」改成「发送到打印机」，再点开始。\n\n"
                     f"要先只生成 PDF 吗？"):
-                self.log("已取消：当前输出方式不会打印，用户选择了先不执行。")
+                self.log(tr("已取消：当前输出方式不会打印，用户选择了先不执行。"))
                 return
         self.cancel_event.clear()
         self.pause_event.clear()
@@ -3296,13 +3377,13 @@ class MainWindow:
         self._sync_menu_states()
         self.btn_start.configure(state="disabled")
         self.btn_cancel.configure(state="normal")
-        self.btn_pause.configure(state="normal", text="⏸  暂停")
+        self.btn_pause.configure(state="normal", text=tr("⏸  暂停"))
         self.progress["value"] = 0
         # 任务运行期间锁住会改变"这一单内容"的操作：改参数（引擎已按开始时的
         # 快照跑，改了不会生效、只会让人误会）、增删/清空列表、上移下移。
         self._set_editing_enabled(False)
         if not save_settings(self.settings.data):
-            self.log("⚠ 设置保存失败，本次参数只对当前运行有效")
+            self.log(tr("⚠ 设置保存失败，本次参数只对当前运行有效"))
         self._worker_thread = threading.Thread(target=self._run_worker, args=(items,),
                                                daemon=True)
         self._worker_thread.start()
@@ -3341,14 +3422,14 @@ class MainWindow:
             return
         if self.pause_event.is_set():
             self.pause_event.clear()
-            self.btn_pause.configure(text="⏸  暂停")
-            self.status_var.set("继续执行……")
-            self.log("▶ 已点「继续」，任务继续执行")
+            self.btn_pause.configure(text=tr("⏸  暂停"))
+            self.status_var.set(tr("继续执行……"))
+            self.log(tr("▶ 已点「继续」，任务继续执行"))
         else:
             self.pause_event.set()
-            self.btn_pause.configure(text="▶ 继续")
-            self.status_var.set("已暂停（点「继续」恢复；当前文件会先处理完）")
-            self.log("⏸ 已点「暂停」，当前文件处理完后停下")
+            self.btn_pause.configure(text=tr("▶ 继续"))
+            self.status_var.set(tr("已暂停（点「继续」恢复；当前文件会先处理完）"))
+            self.log(tr("⏸ 已点「暂停」，当前文件处理完后停下"))
 
     def _job_finished(self):
         """一次任务收尾时的按钮归位。"""
@@ -3358,7 +3439,7 @@ class MainWindow:
         self.cancel_event.clear()
         self.btn_start.configure(state="normal")
         self.btn_cancel.configure(state="disabled")
-        self.btn_pause.configure(state="disabled", text="⏸  暂停")
+        self.btn_pause.configure(state="disabled", text=tr("⏸  暂停"))
         self._set_editing_enabled(True)      # 解锁列表与参数
 
     def _sync_menu_states(self):
@@ -3372,9 +3453,9 @@ class MainWindow:
         if m is None:
             return
         busy = bool(getattr(self, "running", False))
-        for label, enabled in (("开始任务（F5）", not busy),
-                               ("暂停 / 继续（F9）", busy),
-                               ("取消任务", busy)):
+        for label, enabled in ((tr("开始任务（F5）"), not busy),
+                               (tr("暂停 / 继续（F9）"), busy),
+                               (tr("取消任务"), busy)):
             try:
                 m.entryconfig(label, state="normal" if enabled else "disabled")
             except Exception:                                     # noqa: BLE001
@@ -3385,7 +3466,7 @@ class MainWindow:
             self.cancel_event.set()
             self.pause_event.clear()        # 暂停中也能取消
             self.btn_pause.configure(state="disabled")
-            self.status_var.set("正在取消……")
+            self.status_var.set(tr("正在取消……"))
 
     def _on_escape(self, _event=None):
         """Esc：有任务在跑就取消，没任务时什么都不做（2026-10-11 审计 3-D）。
@@ -3420,11 +3501,11 @@ class MainWindow:
             files.extend(rec.get("files") or [])
         self._bring_to_front()
         if files:
-            self.log(f"已收到另一个窗口转交的 {len(files)} 个文件")
+            self.log(tr(f"已收到另一个窗口转交的 {len(files)} 个文件"))
             # _add 自带「任务进行中」保护：正在打印时会拒绝并提示，不会插队
             self._add(files)
         else:
-            self.log("已切换到本窗口（程序只开一个窗口，不会重复启动）")
+            self.log(tr("已切换到本窗口（程序只开一个窗口，不会重复启动）"))
 
     def _bring_to_front(self):
         """把主窗口置前。Windows 不让后台进程直接抢前台，短暂 topmost 最稳。"""
@@ -3474,7 +3555,7 @@ class MainWindow:
                     item, st = payload
                     item.status = st
                     try:
-                        self.tree.set(item.iid, "状态", st)
+                        self.tree.set(item.iid, "状态", tr(st))
                         if item.pages:
                             self.tree.set(item.iid, "页数", item.pages)
                     except Exception:
@@ -3490,13 +3571,13 @@ class MainWindow:
                     inner, problems = payload
                     n = self._add_paths(inner)
                     if n:
-                        self.status_var.set(f"已添加 {n} 个文件，共 {len(self.items)} 个")
+                        self.status_var.set(tr(f"已添加 {n} 个文件，共 {len(self.items)} 个"))
                         self._count_pages_async()
                     else:
-                        self.status_var.set("就绪")
+                        self.status_var.set(tr("就绪"))
                     for p, why in problems[:3]:        # 最多弹三个，别刷屏
                         title = Path(p).name if p else "压缩包"
-                        messagebox.showwarning("压缩包", f"{title} 展开失败：{why}")
+                        messagebox.showwarning(tr("压缩包"), f"{title} 展开失败：{why}")
                 elif kind == "preview":
                     self._preview_ready(*payload)
                 elif kind == "done":
@@ -3525,12 +3606,12 @@ class MainWindow:
                         failed=bool(res.get("失败数")))
                 elif kind == "cancelled":
                     self._job_finished()
-                    self.status_var.set("已取消")
-                    self.log("任务已取消")
+                    self.status_var.set(tr("已取消"))
+                    self.log(tr("任务已取消"))
                 elif kind == "error":
                     self._job_finished()
                     self.log("发生错误：" + str(payload))
-                    messagebox.showerror("错误", str(payload)[:800])
+                    messagebox.showerror(tr("错误"), str(payload)[:800])
                 elif kind == "printers":
                     # 后台线程问出来的打印机列表（开窗时不再同步等系统）
                     state, got = payload
@@ -3542,10 +3623,10 @@ class MainWindow:
                         self.log(f"⚠ 读取打印机列表超过 {self.PRINTER_QUERY_TIMEOUT:.0f} 秒没有响应"
                                  "——多半是网络打印机没开机、或者打印后台卡住了。"
                                  "先沿用上次选的打印机，等打印机就绪后点「刷新」再试。")
-                        self.status_var.set("⚠ 打印机列表读取超时（可点「刷新」重试）")
+                        self.status_var.set(tr("⚠ 打印机列表读取超时（可点「刷新」重试）"))
                     else:
-                        self.log(f"读取打印机列表失败（可点「刷新」重试）：{got}")
-                        self.status_var.set("⚠ 读取打印机列表失败（可点「刷新」重试）")
+                        self.log(tr(f"读取打印机列表失败（可点「刷新」重试）：{got}"))
+                        self.status_var.set(tr("⚠ 读取打印机列表失败（可点「刷新」重试）"))
                 elif kind == "sources":
                     state, got, seq = payload
                     if seq != getattr(self, "_sources_seq", 0):
@@ -3557,7 +3638,7 @@ class MainWindow:
                         self.log(f"⚠ 读取打印机纸盒超过 {self.PRINTER_QUERY_TIMEOUT:.0f} 秒没有响应，"
                                  "先按「打印机默认」走")
                     else:
-                        self.log(f"读取打印机纸盒失败（将使用打印机默认纸盒）：{got}")
+                        self.log(tr(f"读取打印机纸盒失败（将使用打印机默认纸盒）：{got}"))
         except queue.Empty:
             pass
         except Exception as exc:
@@ -3566,7 +3647,7 @@ class MainWindow:
             # （开始按钮永久灰、取消按钮永久可点），极难排查。
             # 现在捕下来、记里日志、照常续订。
             with contextlib.suppress(Exception):
-                self.log(f"界面轮询处理消息时出错（已忽略并继续）：{exc}")
+                self.log(tr(f"界面轮询处理消息时出错（已忽略并继续）：{exc}"))
         finally:
             # 日志一次性写进去（本轮可能攒了几百条），再续订下一次轮询
             self._in_poll = False
@@ -3602,9 +3683,9 @@ class MainWindow:
         """把本次任务结果导出成中文文本报告（留档用）。"""
         res = getattr(self, "last_result", None)
         if not res:
-            messagebox.showinfo("提示", "还没有可导出的任务结果，请先执行一次任务")
+            messagebox.showinfo(tr("提示"), tr("还没有可导出的任务结果，请先执行一次任务"))
             return
-        path = filedialog.asksaveasfilename(title="导出任务报告", defaultextension=".txt",
+        path = filedialog.asksaveasfilename(title=tr("导出任务报告"), defaultextension=".txt",
                                             filetypes=[("文本文件", "*.txt")],
                                             initialdir=str(OUT_DIR),
                                             initialfile="打印任务报告.txt")
@@ -3630,19 +3711,19 @@ class MainWindow:
         try:
             with open(path, "w", encoding="utf-8") as f:
                 f.write("\n".join(lines))
-            self.log(f"任务报告已导出：{path}")
-            messagebox.showinfo("完成", f"报告已导出：\n{path}")
+            self.log(tr(f"任务报告已导出：{path}"))
+            messagebox.showinfo(tr("完成"), f"报告已导出：\n{path}")
         except Exception as exc:
-            messagebox.showerror("导出任务报告失败",
+            messagebox.showerror(tr("导出任务报告失败"),
                                  f"{exc}" + HINT_RE + "换一个保存位置"
                                  "（比如桌面），或确认目标文件没有正被"
                                  "记事本 / Excel 打开。")
 
     def save_task(self):
         if not self.items:
-            messagebox.showinfo("提示", "列表为空")
+            messagebox.showinfo(tr("提示"), tr("列表为空"))
             return
-        path = filedialog.asksaveasfilename(title="保存任务列表", defaultextension=".json",
+        path = filedialog.asksaveasfilename(title=tr("保存任务列表"), defaultextension=".json",
                                             filetypes=[("任务列表", "*.json")], initialdir=str(DATA_DIR))
         if not path:
             return
@@ -3656,9 +3737,9 @@ class MainWindow:
                 json.dump(data, f, ensure_ascii=False, indent=2)
             os.replace(tmp, path)
         except Exception as exc:
-            messagebox.showerror("保存失败", f"任务列表保存失败：{exc}")
+            messagebox.showerror(tr("保存失败"), f"任务列表保存失败：{exc}")
             return
-        self.log(f"任务列表已保存：{path}")
+        self.log(tr(f"任务列表已保存：{path}"))
 
     def _reload_history_batch(self, paths) -> bool:
         """「打印历史 → 重新打印这一批」：只替换当前列表，**不自动开始任务**。
@@ -3670,7 +3751,7 @@ class MainWindow:
             return False
         exist = [str(p) for p in (paths or []) if p and os.path.isfile(str(p))]
         if not exist:
-            messagebox.showwarning("文件已不在", "这一批文件现在一个都找不到了。")
+            messagebox.showwarning(tr("文件已不在"), tr("这一批文件现在一个都找不到了。"))
             return False
         backup = list(self.items)
         self.items = []
@@ -3679,18 +3760,18 @@ class MainWindow:
         except Exception as exc:                                   # noqa: BLE001
             self.items = backup
             self.refresh_tree()
-            messagebox.showerror("载入失败", f"没能载入这一批：{exc}")
+            messagebox.showerror(tr("载入失败"), f"没能载入这一批：{exc}")
             return False
         self._count_pages_async()
         self.log(f"已从打印历史载入 {len(self.items)} 个文件"
                  "（确认参数后点「开始任务」才会打印，现在不会出纸）")
-        self.status_var.set(f"已从历史载入 {len(self.items)} 个文件")
+        self.status_var.set(tr(f"已从历史载入 {len(self.items)} 个文件"))
         return True
 
     def load_task(self):
         if not self._guard_editing():
             return
-        path = filedialog.askopenfilename(title="载入任务列表", filetypes=[("任务列表", "*.json")],
+        path = filedialog.askopenfilename(title=tr("载入任务列表"), filetypes=[("任务列表", "*.json")],
                                           initialdir=str(DATA_DIR))
         if not path:
             return
@@ -3719,11 +3800,11 @@ class MainWindow:
             self.refresh_tree()
             self._count_pages_async()
             note = f"，跳过 {bad} 条无法识别的记录" if bad else ""
-            self.log(f"已载入任务列表：{path}（{len(self.items)} 个文件{note}）")
+            self.log(tr(f"已载入任务列表：{path}（{len(self.items)} 个文件{note}）"))
             if bad:
-                self.status_var.set(f"载入完成，有 {bad} 条记录无法识别已跳过")
+                self.status_var.set(tr(f"载入完成，有 {bad} 条记录无法识别已跳过"))
         except Exception as exc:
-            messagebox.showerror("载入失败", f"载入失败（当前列表未改动）：{exc}")
+            messagebox.showerror(tr("载入失败"), f"载入失败（当前列表未改动）：{exc}")
 
     def _reload_setting_widgets(self):
         """把参数控件刷新成当前 self.settings 的值。
@@ -3739,7 +3820,11 @@ class MainWindow:
                 if isinstance(var, tk.BooleanVar):
                     var.set(bool(cur))
                 else:
-                    var.set(str(cur))
+                    rev = getattr(self, "_combo_reverse", {}).get(key)
+                    if rev is not None:
+                        var.set(rev.get(str(cur), tr(str(cur))))
+                    else:
+                        var.set(str(cur))
         # 不登记在 self.vars 里的几个特殊控件
         for attr, key in (("printer_var", "打印机"), ("source_var", "纸张来源"),
                           ("reverse_var", "反向顺序")):
@@ -3757,7 +3842,7 @@ class MainWindow:
         if self.running:
             note = "（任务当前处于暂停状态）" if self.pause_event.is_set() else ""
             if not messagebox.askyesno(
-                    "任务还没结束",
+                    tr("任务还没结束"),
                     f"任务还在进行中{note}，现在关闭会中断正在处理的文件。\n\n确定要关闭吗？"):
                 return
             self.cancel_event.set()
@@ -3765,14 +3850,14 @@ class MainWindow:
             # 等工作线程自己收尾（引擎的 finally 里会退 Office、清中间文件）。
             # 以前不等就 root.destroy()：daemon 线程被硬杀，engine.run 的 finally
             # 可能来不及跑 → 后台留下隐藏的 Word/Excel 进程或半截输出文件。
-            self.log("正在等待当前文件处理完并收尾……")
+            self.log(tr("正在等待当前文件处理完并收尾……"))
             with contextlib.suppress(Exception):
                 self.root.update_idletasks()
             worker = getattr(self, "_worker_thread", None)
             if worker is not None and worker.is_alive():
                 worker.join(timeout=20)
                 if worker.is_alive():
-                    self.log("⚠ 收尾超时（20 秒），仍有关闭；后台可能残留 Office 进程")
+                    self.log(tr("⚠ 收尾超时（20 秒），仍有关闭；后台可能残留 Office 进程"))
         # 兜底：万一任务线程已经没了但缓存里还留着进程，只退**本线程**能管的那些
         try:
             converters.release_com_apps(thread_id=threading.get_ident())
@@ -3786,7 +3871,7 @@ class MainWindow:
                 os.remove(p)
         self.preview_cache.clear()
         if not save_settings(self.settings.data):
-            self.log("⚠ 设置保存失败（下次启动会是默认值）")
+            self.log(tr("⚠ 设置保存失败（下次启动会是默认值）"))
         # 关闭前把**所有**挂起的 after 回调取消（2026-10-11 审计 3-D）。
         # 以前只取消了轮询那一个：列宽自适应的重试、启动时的延迟回调等还挂着，
         # root.destroy() 之后 Tcl 再去执行它们就会打印
