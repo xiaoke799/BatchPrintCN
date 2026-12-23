@@ -1,7 +1,7 @@
 {
   "app": {
     "name": "小可批量打印助手",
-    "version": "1.0.1",
+    "version": "1.0.2",
     "license": "Apache-2.0（自有代码）",
     "aggregate_license": "AGPL-3.0（因内置 PyMuPDF/MuPDF，本发行版整体依 AGPL-3.0 分发）",
     "license_file": "LICENSE",

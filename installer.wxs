@@ -37,7 +37,7 @@
   编译：wix build installer.wxs installer_files.wxs -arch x64 -d Version=1.0.0 ^
              -ext WixToolset.UI.wixext/6.0.2 -culture zh-CN ^
              （不需要 Util 扩展：本机取不到，用了会编不过）
-             -o 发行版\小可批量打印助手_安装版_v1.0.1.msi
+             -o 发行版\小可批量打印助手_安装版_v1.0.2.msi
   （installer_files.wxs 是 打包成MSI.py 扫源目录生成的，缺了它这里必然编不过；
     版本号必须用 -d 传进来，原因见下面 Package 上方的说明）
   （注意 XML 注释里不能出现连续两个减号，所以这里的分隔线用等号）
@@ -60,7 +60,7 @@
        下面这段 ifndef 是**给单独阅读/手工编译留的默认值**（`-d` 传了就以后者为准），
        所以本文件仍然可以独立看懂，也能用上面那条命令行直接编出来。 -->
   <?ifndef Version?>
-  <?define Version = "1.0.1" ?>
+  <?define Version = "1.0.2" ?>
   <?endif?>
 
   <!-- UpgradeCode 是这个产品线的永久身份，MajorUpgrade 靠它认出旧版本，定了就别改。

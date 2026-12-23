@@ -13,7 +13,7 @@ import time
 from pathlib import Path
 
 APP_NAME = "小可批量打印助手"
-APP_VERSION = "1.0.1"
+APP_VERSION = "1.0.2"
 # 一句话卖点：窗口标题栏 / 关于对话框 / 快捷方式说明都用它
 APP_TAGLINE = "轻松批量打印 PDF、Word、Excel、图片等文件"
 APP_SLOGAN = ("小可批量打印助手，轻松批量打印 PDF、Word、Excel、图片等文件，"
