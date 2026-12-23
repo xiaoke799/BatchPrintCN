@@ -164,7 +164,9 @@ ui_main_src = (BASE / "app" / "ui_main.py").read_text(encoding="utf-8")
 ui_dlg_src = (BASE / "app" / "ui_dialogs.py").read_text(encoding="utf-8")
 check("ui_main 导入了 EnvCheckDialog", "EnvCheckDialog" in ui_main_src.split("\n\n")[0]
       or "from .ui_dialogs import (CANCELLED, AboutDialog, EnvCheckDialog" in ui_main_src)
-check("帮助菜单有「打印环境自检…」", 'label="打印环境自检…"' in ui_main_src)
+check("帮助菜单有「打印环境自检…」",
+      any(k in ui_main_src for k in ('label="打印环境自检…"',
+                                     'label=tr("打印环境自检…")')))
 check("open_env_check 方法存在", "def open_env_check(self):" in ui_main_src)
 check("ui_dialogs 里定义了 EnvCheckDialog", "class EnvCheckDialog(tk.Toplevel):" in ui_dlg_src)
 check("对话框有复制 / 保存 / 重新检测入口",

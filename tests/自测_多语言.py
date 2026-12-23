@@ -36,6 +36,11 @@ def main():
     check("英文翻译生效", i18n.tr("添加文件"), "Add Files")
     check("未知词条回退中文", i18n.tr("不存在的词条XYZ"), "不存在的词条XYZ")
     check("非字符串原样返回", i18n.tr(123), 123)
+    check("模板翻译 tf",
+          i18n.tf("已添加 {added} 个文件，共 {total} 个", added=3, total=5),
+          "Added 3 files, 5 total")
+    check("模板缺参数不抛异常",
+          isinstance(i18n.tf("共 {total} 个文件", wrong=1), str), True)
 
     print("=== 2. 设置持久化 ===")
     i18n.set_language("English", save=True)
@@ -61,6 +66,12 @@ def main():
         app.toggle_language(); root.update()
         check("切到英文", i18n.current_language(), "English")
         check("英文菜单", root.nametowidget(root["menu"]).entrycget(0, "label"), "File")
+        check("工具栏按钮也切英文", "Hide Log" in str(app.btn_log.cget("text")), True)
+        check("场景下拉显示英文译文",
+              str(app.scene_var.get()).startswith("Ordinary document"), True)
+        check("场景译文能反查回内部中文 key",
+              app._scene_reverse.get(app.scene_var.get()) == "普通文档（黑白双面 A4）", True)
+        check("纸张来源下拉显示英文", app.source_var.get(), "Printer default")
         check("内部纸张值未被翻译", app.settings.get("纸张"), "A3")
         check("份数保留", app.settings.get("份数"), 5)
         check("日志保留", "保留日志标记" in app.log_text.get("1.0", "end"))
@@ -68,6 +79,8 @@ def main():
         app.toggle_language(); root.update()
         check("切回中文", i18n.current_language(), "中文")
         check("中文菜单恢复", root.nametowidget(root["menu"]).entrycget(0, "label"), "文件")
+        check("切回中文后场景下拉恢复中文",
+              app.scene_var.get() == "普通文档（黑白双面 A4）", True)
         root.destroy()
 
     print(f"\n结果：通过 {PASSED}，失败 {FAILED}")

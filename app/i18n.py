@@ -39,6 +39,22 @@ def tr(text: str) -> str:
 t = tr
 
 
+def tf(template: str, **kwargs) -> str:
+    """翻译带占位符的模板，再代入参数（``{name}`` 风格）。
+
+    中文原文作为 key；英文语言包里放同样占位符的模板。找不到译文或占位符
+    对不上时退回中文模板，绝不因为翻译问题让日志/状态栏抛异常。
+    """
+    s = tr(template)
+    try:
+        return s.format(**kwargs)
+    except Exception:                                             # noqa: BLE001
+        try:
+            return str(template).format(**kwargs)
+        except Exception:                                         # noqa: BLE001
+            return s
+
+
 def current_language() -> str:
     return _language
 

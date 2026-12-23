@@ -1923,3 +1923,37 @@ TRANSLATIONS.update({
  "上次启动没有正常完成": "Last Startup Did Not Complete Normally",
  "已切换界面语言为": "Switched UI language to "
 })
+
+TRANSLATIONS.update({
+ "任务运行中不能切换语言，请等任务结束后再试": "Cannot switch language while a task is running. Please wait until it finishes.",
+ "显示日志": "Show Log",
+ "隐藏日志": "Hide Log",
+ "🌐  Language: 中文 / English": "🌐  Language: Chinese / English",
+ "套用「{name}」": "Apply \"{name}\"",
+ "中文 / English 界面切换，立即生效": "Switch the interface between Chinese / English immediately",
+ "输入未生效：{key} —— {why}；当前值仍是 {value}": "Input not applied: {key} — {why}; value is still {value}",
+ "已套用场景「{name}」": "Applied scene \"{name}\"",
+ "已套用场景「{name}」，确认后点「开始任务」": "Applied scene \"{name}\"; click \"Start Task\" when ready",
+ "已保存场景「{name}」": "Saved scene \"{name}\"",
+ "已删除场景「{choice}」": "Deleted scene \"{choice}\"",
+ "已导出 {n} 个场景：{path}": "Exported {n} scenes: {path}",
+ "已添加 {added} 个文件，共 {total} 个": "Added {added} files, {total} total",
+ "正在展开 {n} 个压缩包…": "Extracting {n} archives…",
+ "已按「{column}」{order}排列": "Sorted by \"{column}\" ({order})",
+ "共 {total} 个文件": "{total} files",
+ "拖放导入 {n} 个文件": "Imported {n} files by drag-and-drop",
+ "⚠ 原打印机「{saved}」不可用，已临时改用「{now}」": "⚠ Original printer \"{saved}\" is unavailable; temporarily using \"{now}\"",
+ "读取打印机纸盒失败（将使用打印机默认纸盒）：{error}": "Failed to read printer trays (using printer default): {error}",
+ "已清除专属参数：{name}": "Cleared per-file settings: {name}",
+ "已设置专属参数：{name}": "Set per-file settings: {name}",
+ "已切换为{name}主题": "Switched to {name} theme",
+ "已收到另一个窗口转交的 {n} 个文件": "Received {n} files from another window",
+ "读取打印机列表失败（可点「刷新」重试）：{error}": "Failed to read printer list (click Refresh to retry): {error}",
+ "界面轮询处理消息时出错（已忽略并继续）：{error}": "Error polling UI messages (ignored, continuing): {error}",
+ "任务报告已导出：{path}": "Task report exported: {path}",
+ "任务列表已保存：{path}": "Task list saved: {path}",
+ "已从历史载入 {n} 个文件": "Loaded {n} files from history",
+ "已载入任务列表：{path}（{n} 个文件{note}）": "Loaded task list: {path} ({n} files{note})",
+ "，跳过 {bad} 条无法识别的记录": ", skipped {bad} unrecognized records",
+ "载入完成，有 {bad} 条记录无法识别已跳过": "Load complete; skipped {bad} unrecognized records"
+})
